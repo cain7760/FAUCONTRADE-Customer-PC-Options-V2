@@ -1,0 +1,194 @@
+.variants-app .trader-center-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 64px 180px minmax(0, 1fr);
+  background: #111315;
+}
+
+.trader-primary-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 7px;
+  border-right: 1px solid #303338;
+  background: #17191c;
+}
+
+.trader-primary-nav button {
+  display: flex;
+  position: relative;
+  width: 50px;
+  min-height: 50px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #969eaa;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 14px;
+  cursor: pointer;
+}
+
+.trader-primary-nav button .el-icon {
+  font-size: 18px;
+}
+
+.trader-primary-nav button:hover {
+  background: #2c3036;
+  color: #bb984a;
+}
+
+.trader-primary-nav button.active {
+  border-color: transparent;
+  background: #302c24;
+  color: #bb984a;
+}
+
+.trader-primary-nav button.active::before {
+  position: absolute;
+  top: 9px;
+  left: -7px;
+  width: 2px;
+  height: 32px;
+  background: #bb984a;
+  content: '';
+}
+
+.trader-primary-nav .trader-primary-expand {
+  display: grid;
+  align-self: center;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  height: 28px;
+  margin-top: auto;
+  padding: 0;
+  border: 0;
+  color: #969eaa;
+}
+
+.trader-primary-nav .trader-primary-expand .el-icon {
+  font-size: 18px;
+}
+
+.trader-primary-nav .trader-primary-expand:hover {
+  background: #2c3036;
+  color: #bb984a;
+}
+
+.trader-secondary-nav {
+  min-width: 0;
+  border-right: 1px solid #303338;
+  background: #181a1f;
+}
+
+.trader-secondary-nav > header {
+  display: flex;
+  align-items: center;
+  height: 42px;
+  justify-content: space-between;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid #303338;
+  color: #e8eaed;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.trader-secondary-nav .trader-secondary-collapse {
+  display: grid;
+  flex: 0 0 28px;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #969eaa;
+  cursor: pointer;
+}
+
+.trader-secondary-nav .trader-secondary-collapse:hover {
+  background: #2c3036;
+  color: #bb984a;
+}
+
+.trader-secondary-nav nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+}
+
+.trader-secondary-nav button {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #969eaa;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.trader-secondary-nav button .el-icon {
+  flex: 0 0 16px;
+  font-size: 16px;
+}
+
+.trader-secondary-nav .trader-secondary-collapse .el-icon {
+  flex: none;
+  font-size: 16px;
+}
+
+.trader-secondary-nav button:hover {
+  background: #2c3036;
+  color: #e8eaed;
+}
+
+.trader-secondary-nav button.active {
+  background: #302c24;
+  color: #bb984a;
+  font-weight: 600;
+}
+
+.trader-center-layout.is-secondary-collapsed {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+
+.trader-center-layout.is-secondary-collapsed .trader-secondary-nav {
+  display: none;
+}
+
+.trader-center-canvas {
+  min-width: 0;
+  background: #111315;
+}
+
+.variants-app .development-placeholder {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  place-items: center;
+  background: #111315;
+}
+
+.development-placeholder p {
+  margin: 0;
+  color: #7f8793;
+  font-size: 13px;
+}
