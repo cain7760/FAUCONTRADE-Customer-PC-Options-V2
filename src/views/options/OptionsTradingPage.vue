@@ -24,7 +24,7 @@ import OptionDirectionBadge from './OptionDirectionBadge.vue'
 import OptionOrderConfirmation from './OptionOrderConfirmation.vue'
 import { entryModeLabels, validateOptionOrder } from './optionOrderModel.js'
 import OptionsRecordFilters from './OptionsRecordFilters.vue'
-import { buildInquiryItems, calculateOptionFee, inquiryClosedMessage, inquiryRoundKey, instruments, isInquiryTime } from './inquiryModel.js'
+import { buildInquiryItems, calculateOptionFee, inquiryClosedMessage, smartInstruments as instruments, isInquiryTime } from './inquiryModel.js'
 import { filterInquiryRecords, exportInquiryRecords } from './inquiryRecords.js'
 import { useOptionsInquiry } from './useOptionsInquiry.js'
 const BatchInquiryDialog = defineAsyncComponent(() => import('./BatchInquiryDialog.vue'))
@@ -56,20 +56,7 @@ const inquiryInstruments = computed(() => (inquirySnapshot.value ?? []).map(({ c
   name: instruments.find(instrument => instrument.code === code).name,
 })))
 const reinquiryIds = ref([]), reinquiryVisible = ref(false), reinquirySubmitting = ref(false)
-const isBatchReinquiry = ref(false)
-const reinquiryInstrument = computed(() => {
-  const requestedIds = new Set(reinquiryIds.value)
-  const selected = items.value.filter(item => requestedIds.has(item.id))
-  const [first] = selected
-  if (!first) return null
-  const round = inquiryRoundKey(first)
-  return selected.every(item => inquiryRoundKey(item) === round) ? first : null
-})
-const reinquiryTitle = computed(() => {
-  if (isBatchReinquiry.value) return '确定执行批量重询吗？'
-  const instrument = reinquiryInstrument.value
-  return instrument ? `确认重询【${instrument.name}（${instrument.code}）】？` : '确认重询'
-})
+const inquiryForm = ref(null)
 const activeTab = ref('inquiries'), selectedQuote = ref(null), selectedOrderId = ref(''), submitting = ref(false)
 const orderSnapshot = ref(null)
 const insufficientFundsSnapshot = ref(null)
@@ -130,7 +117,7 @@ const filteredOrders = computed(() => {
   return result
 })
 function applyFilters() { applied.value = Object.fromEntries(Object.entries(filters).map(([key,value]) => [key,Array.isArray(value) ? [...value] : value])) }
-function resetFilters() { Object.assign(filters, emptyFilters()); applyFilters() }
+function resetFilters() { inquiryTable.value?.clearFilters(); Object.assign(filters, emptyFilters()); applyFilters() }
 function changeTab(tab) { activeTab.value = tab; resetFilters() }
 
 function requestInquiry(drafts) {
@@ -158,10 +145,11 @@ useDialogShortcuts(inquiryConfirmationVisible, {
 })
 function submitInquiry(drafts) {
   const added = submitInquiries(drafts)
+  if (drafts[0]?.reinquirySourceIds && !drafts[0].smartInquiry) inquiryForm.value?.clearReinquiry()
   const smart = added.some(item => item.smartInquiry)
   if (smart) latestFirst.value = true
   selectedQuote.value = null; activeTab.value = 'inquiries'; resetFilters()
-  inquiryTable.value?.revealInquiries(added.map(item => item.code))
+  inquiryTable.value?.revealInquiries(added)
   if (!smart) ElMessage.success(`已提交 ${added.length} 个询价组合`)
   return added
 }
@@ -170,20 +158,17 @@ async function requestBatchInquiry(drafts) {
   ensureInquiryTime()
   return submitInquiry(drafts)
 }
-async function requestSmartReinquiry(ids) {
-  if (props.paused) throw new Error('系统已中断，暂不可重询')
-  ensureInquiryTime()
-  const added = reinquire(ids)
-  activeTab.value = 'inquiries'
-  latestFirst.value = true
-  resetFilters()
-  await nextTick()
-  inquiryTable.value?.revealInquiries(added, true)
-  return added
-}
-function requestReinquiry(ids, batch = false) {
+async function requestReinquiry(ids, batch = false) {
   if (props.paused || reinquirySubmitting.value) return
-  isBatchReinquiry.value = batch
+  if (!batch) {
+    const item = items.value.find(entry => entry.id === ids[0])
+    if (!item) return
+    selectedQuote.value = null
+    smartInquiryVisible.value = false
+    await nextTick()
+    inquiryForm.value?.refill(item)
+    return
+  }
   reinquiryIds.value = [...ids]; reinquiryVisible.value = true
 }
 function closeReinquiry() { if (!reinquirySubmitting.value) reinquiryVisible.value = false }
@@ -203,7 +188,7 @@ async function confirmReinquiry() {
     resetFilters()
     reinquiryVisible.value = false
     await nextTick()
-    inquiryTable.value?.revealInquiries(added, true)
+    inquiryTable.value?.revealInquiries(added)
     ElMessage.success('已提交重询')
   } catch (error) { ElMessage.warning(error.message) }
   finally { reinquirySubmitting.value = false }
@@ -253,7 +238,7 @@ function orderValue(row,key) {
 function exportRecords() {
   if (activeTab.value === 'inquiries') {
     const selected = inquiryTable.value?.selectedItems
-    return exportInquiryRecords('期权询价', selected?.length ? selected : filteredItems.value)
+    return exportInquiryRecords('期权询价', selected?.length ? selected : inquiryTable.value?.visibleItems ?? filteredItems.value)
   }
   return downloadXls('期权开仓委托',orderColumns.map(([,label]) => label),filteredOrders.value.map(row => orderColumns.map(([key]) => orderValue(row,key))))
 }
@@ -265,8 +250,17 @@ function exportRecords() {
       <header class="positions-tabs options-tabs"><button v-for="tab in tabs" :key="tab.key" :class="{active:activeTab === tab.key}" @click="changeTab(tab.key)">{{ tab.label }}<span>({{ tab.count }})</span></button></header>
       <template v-if="activeTab === 'inquiries' || activeTab === 'opening'">
         <OptionsRecordFilters :filters="filters" :records="activeTab === 'opening' ? accountOrders : accountItems" :orders="activeTab === 'opening'" @query="applyFilters" @reset="resetFilters" @refresh="applyFilters" @export="exportRecords"/>
-        <div v-if="activeTab === 'inquiries'" class="options-inquiry-tools"><span ref="reinquiryAnnotationTarget" class="options-batch-reinquiry"><OutlineActionButton :disabled="paused || !inquiryTable?.selectedItems?.length" @click="inquiryTable?.batchReinquire()">批量重询</OutlineActionButton></span><el-checkbox v-model="onlyBest">仅显示最优报价</el-checkbox><el-checkbox v-model="latestFirst">最新价自动置顶</el-checkbox></div>
-        <OptionInquiryRecords v-if="activeTab === 'inquiries'" ref="inquiryTable" :items="filteredItems" :only-best="onlyBest" :latest-first="latestFirst" :paused="paused" :order-entry-enabled="optionOrderEntryEnabled" @order="chooseQuote" @reinquire="requestReinquiry"/>
+        <OptionInquiryRecords v-if="activeTab === 'inquiries'" ref="inquiryTable" :items="filteredItems"
+          :latest-first="latestFirst" :paused="paused" :order-entry-enabled="optionOrderEntryEnabled"
+          @order="chooseQuote" @reinquire="requestReinquiry">
+          <template #tools>
+            <span ref="reinquiryAnnotationTarget" class="options-batch-reinquiry">
+              <OutlineActionButton :disabled="paused || !inquiryTable?.selectedItems?.length" @click="inquiryTable.batchReinquire()">批量重询</OutlineActionButton>
+            </span>
+            <el-checkbox v-model="onlyBest">仅显示最优报价</el-checkbox>
+            <el-checkbox v-model="latestFirst">最新价自动置顶</el-checkbox>
+          </template>
+        </OptionInquiryRecords>
         <TradingTable v-else class="options-opening-table" :data="filteredOrders" height="100%" row-key="id" :row-class-name="({row}) => row.id === selectedOrderId ? 'current-option-order' : ''" empty-text="暂无开仓委托，请从报价结果中选择下单" @row-click="row => selectedOrderId = row.id">
           <el-table-column type="index" label="序号" width="44" align="center"/>
           <el-table-column v-for="[key,label] in visibleOrderColumns.map(key => orderColumns.find(([id]) => id === key)).filter(Boolean)" :key="key" :prop="key" :label="label" :min-width="({name:90,code:80,status:80,direction:76,structure:110,principal:114,rate:86,optionFee:120,currency:64,entryMode:86,knockout:98,exercise:96,dividend:120,orderNo:190,submittedAt:158,remark:150})[key]" :align="['principal','rate','optionFee'].includes(key) ? 'right' : 'left'" show-overflow-tooltip>
@@ -280,10 +274,10 @@ function exportRecords() {
       <KeepAlive>
         <OptionPositionsTable v-if="activeTab === 'positions'" v-model:rows="optionPositions" :paused="paused" />
       </KeepAlive>
-      <footer v-if="activeTab !== 'positions'" class="options-table-footer">{{ activeTab === 'inquiries' ? `共 ${filteredItems.length} 个询价组合` : activeTab === 'opening' ? `共 ${filteredOrders.length} 条开仓委托` : '共 0 条' }}</footer>
+      <footer v-if="activeTab !== 'positions'" class="options-table-footer">{{ activeTab === 'inquiries' ? `共 ${inquiryTable?.visibleItems.length ?? filteredItems.length} 个询价组合` : activeTab === 'opening' ? `共 ${filteredOrders.length} 条开仓委托` : '共 0 条' }}</footer>
     </section>
-    <aside v-show="activeTab !== 'positions'" class="workspace-panel options-ticket-pane"><OptionOrderTicket v-if="selectedQuote" :key="selectedQuote.quote.id" :item="selectedQuote.item" :quote="selectedQuote.quote" :context="context" :account="optionAccount" :paused="paused" @back="selectedQuote = null" @submit="submitOrder"/><OptionInquiryForm v-else :context="context" :account="optionAccount" :paused="paused" :smart-active="smartInquiryVisible" @submit="requestInquiry" @batch="batchVisible=true" @toggle-smart="smartInquiryVisible = !smartInquiryVisible"/></aside>
-    <SmartInquiryWindow v-model="smartInquiryVisible" :paused="paused" :submit-drafts="requestBatchInquiry" :reinquire-items="requestSmartReinquiry" />
+    <aside v-show="activeTab !== 'positions'" class="workspace-panel options-ticket-pane"><OptionOrderTicket v-if="selectedQuote" :key="selectedQuote.quote.id" :item="selectedQuote.item" :quote="selectedQuote.quote" :context="context" :account="optionAccount" :paused="paused" @back="selectedQuote = null" @submit="submitOrder"/><OptionInquiryForm v-else ref="inquiryForm" :context="context" :account="optionAccount" :paused="paused" :smart-active="smartInquiryVisible" @submit="requestInquiry" @batch="batchVisible=true" @toggle-smart="smartInquiryVisible = !smartInquiryVisible"/></aside>
+    <SmartInquiryWindow v-model="smartInquiryVisible" :paused="paused" :submit-drafts="requestBatchInquiry" />
     <BatchInquiryDialog v-if="batchVisible" v-model="batchVisible" :paused="paused" :submit-batch="requestBatchInquiry"/>
     <BaseDialog :model-value="inquiryConfirmationVisible" title="确认提交询价" width="min(500px, calc(100vw - 32px))"
       align-center append-to-body class="variant-confirm option-inquiry-confirm"
@@ -320,7 +314,6 @@ function exportRecords() {
             <el-descriptions-item label="期权方向"><OptionDirectionBadge :direction="inquiryTerms.direction" /></el-descriptions-item>
             <el-descriptions-item label="敲出规则">{{ inquiryTerms.knockout }}</el-descriptions-item>
             <el-descriptions-item label="最快行权日">{{ inquiryTerms.exercise }}</el-descriptions-item>
-            <el-descriptions-item label="分红规则" :span="2">{{ inquiryTerms.dividend }}</el-descriptions-item>
           </TradingDialogDetails>
         </section>
       </div>
@@ -334,7 +327,7 @@ function exportRecords() {
       <template #footer><DialogActions cancel-text="取消[Esc]" confirm-text="继续提交[Enter]" :confirm-disabled="paused" @cancel="cancelInsufficientFunds" @confirm="continueWithTrader" /></template>
     </BaseDialog>
     <OptionOrderConfirmation :snapshot="orderSnapshot" :loading="submitting" :paused="paused" @cancel="orderSnapshot = null" @confirm="confirmOrder" />
-    <BaseDialog v-model="reinquiryVisible" :title="reinquiryTitle" width="min(470px, calc(100vw - 32px))" align-center
+    <BaseDialog v-model="reinquiryVisible" title="确定执行批量重询吗？" width="min(470px, calc(100vw - 32px))" align-center
       class="variant-confirm option-reinquiry-confirm" :close-on-click-modal="false" :close-on-press-escape="!reinquirySubmitting">
       <div class="reinquiry-warning-icon" aria-hidden="true"><el-icon><WarnTriangleFilled /></el-icon></div>
       <p class="reinquiry-message">确认后将按原参数重新询价。<strong>原报价将失效，无法用于下单。</strong></p>
@@ -353,15 +346,12 @@ function exportRecords() {
   </div>
 </template>
 <style scoped>
-.options-batch-reinquiry{display:inline-flex;align-items:center;flex:none}
+.options-batch-reinquiry{display:inline-flex;align-items:center;flex:none;margin-right:auto}
 .options-page{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
 .options-display-mode{display:inline-flex;align-items:center;gap:8px;margin-left:12px}
 .variants-app .options-display-mode .system-status-toggle{margin-left:0;padding:0 4px;background:transparent;color:#8e949e}
 .variants-app .options-display-mode [aria-selected="true"]{color:#bb984a}
 /* 期权金额、数量及报价沿用权益交易数值字体，字号与对齐保留各组件现状。 */
-.options-workspace :deep(.inquiry-size-value),
-.options-workspace :deep(.inquiry-capacity-column>.cell),
-.options-workspace :deep(.option-quote-rate),
 .options-workspace :deep(.inquiry-numeric-choices button),
 .options-workspace :deep(.inquiry-numeric-choices .el-input__inner),
 .options-workspace :deep(.option-numeric),
@@ -371,13 +361,10 @@ function exportRecords() {
 .options-workspace :deep(.options-opening-table td.is-right>.cell){font-family:var(--ft-font-numeric);font-variant-numeric:tabular-nums}
 
 /* 与权益交易 13px 数值保持一致，表头继续使用原文本字号。 */
-.options-workspace :deep(.inquiry-size-value),
-.options-workspace :deep(td.inquiry-capacity-column>.cell),
 .options-workspace :deep(.options-opening-table td.is-right>.cell){font-size:13px;font-weight:400;}
 
 
-.options-workspace{display:flex;flex:1;gap:4px;padding:4px 4px 0;min-width:0;min-height:0;overflow:hidden}.options-records{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}.options-ticket-pane{flex:0 0 310px;min-width:0;min-height:0;overflow:hidden}.options-inquiry-tools{display:flex;align-items:center;gap:16px;min-height:42px;padding:6px 12px;border-bottom:1px solid var(--el-border-color-light);flex:none}.options-inquiry-tools .el-checkbox{height:24px;margin:0}.options-inquiry-tools :deep(.el-checkbox__label){font-size:12px}.options-inquiry-tools .el-checkbox:first-of-type{margin-left:auto}.options-inquiry-tools .el-button{height:28px;font-size:12px}.options-table-footer{height:32px;display:flex;align-items:center;padding:0 12px;border-top:1px solid var(--el-border-color-light);font-size:11px;color:var(--el-text-color-secondary);flex:none}.options-opening-table{flex:1;min-height:0}.options-opening-table :deep(.current-option-order td.el-table__cell){background:#353126}.options-opening-table :deep(.current-option-order td:first-child){box-shadow:inset 2px 0 var(--el-color-primary)}
-@media(max-width:1000px){.options-inquiry-tools{gap:8px;padding:6px 12px}.options-inquiry-tools :deep(.el-checkbox__label){font-size:11px}}
+.options-workspace{display:flex;flex:1;gap:4px;padding:4px 4px 0;min-width:0;min-height:0;overflow:hidden}.options-records{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}.options-ticket-pane{flex:0 0 310px;min-width:0;min-height:0;overflow:hidden}.options-table-footer{height:32px;display:flex;align-items:center;padding:0 12px;border-top:1px solid var(--el-border-color-light);font-size:11px;color:var(--el-text-color-secondary);flex:none}.options-opening-table{flex:1;min-height:0}.options-opening-table :deep(.current-option-order td.el-table__cell){background:#353126}.options-opening-table :deep(.current-option-order td:first-child){box-shadow:inset 2px 0 var(--el-color-primary)}
 
 :global(.option-inquiry-confirm.ft-dialog-frame) {
   display: flex;

@@ -1,5 +1,5 @@
 import { read, utils } from 'xlsx'
-import { instruments, validateInquiry } from './inquiryModel.js'
+import { instruments, inquiryNumber, validateInquiry } from './inquiryModel.js'
 
 export const batchColumns = [
   ['name','标的简称'],['code','标的代码'],['direction','期权方向'],['size','询价规模(万)'],['strike','执行价(%)'],['tenor','期限'],['currency','币种'],['knockout','敲出规则'],['exercise','最快行权日'],['dividend','分红规则'],
@@ -41,8 +41,8 @@ export function parseBatchWorkbook(buffer) {
     if (!instrument) errors.push('标的代码不在当前标的库中')
     if (instrument && raw.name && raw.name !== instrument.name) errors.push('标的简称与代码不匹配')
     const strikeCell = sheet[utils.encode_cell({r:index+1,c:indexes[4]})]
-    const strike = typeof values[indexes[4]] === 'number' && strikeCell?.z?.includes('%') ? values[indexes[4]] * 100 : Number(raw.strike.replace(/%$/,''))
-    const draft = {code:instrument?.code || raw.code,direction:raw.direction === '看涨' ? 'call' : raw.direction,size:Number(raw.size.replace(/,/g,'')),strikes:[strike],tenors:[raw.tenor.toUpperCase()],currency:raw.currency.toUpperCase(),knockout:raw.knockout,exercise:raw.exercise,dividend:raw.dividend}
+    const strike = typeof values[indexes[4]] === 'number' && strikeCell?.z?.includes('%') ? values[indexes[4]] * 100 : inquiryNumber(raw.strike.replace(/%$/,''))
+    const draft = {code:instrument?.code || raw.code,direction:raw.direction === '看涨' ? 'call' : raw.direction,size:inquiryNumber(raw.size.replace(/,/g,'')),strikes:[strike],tenors:[raw.tenor.toUpperCase()],currency:raw.currency.toUpperCase(),knockout:raw.knockout,exercise:raw.exercise,dividend:raw.dividend}
     const error = validateInquiry(draft)
     if (error && !errors.includes(error)) errors.push(error)
     for (const [key,allowed,label] of [['knockout',['主3创2','连板敲出','协商敲出','3连板','5连板','无要求'],'敲出规则'],['exercise',['T+1','T+5','无要求'],'最快行权日'],['dividend',['分红调整','分红不调整','分红调整初价','无要求'],'分红规则']]) if (raw[key] && !allowed.includes(raw[key])) errors.push(`${label}不在支持范围内`)

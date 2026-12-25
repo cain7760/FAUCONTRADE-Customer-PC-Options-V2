@@ -1,5 +1,6 @@
 import { downloadXls } from '../../utils/downloadXls.js'
-import { inquiryRuleFields, inquiryStatusLabel, matchesInquiryFilter } from './inquiryModel.js'
+import { replyLabel } from './inquiryTable.js'
+import { inquiryRuleFields, matchesInquiryFilter } from './inquiryModel.js'
 
 const structure = item => `${item.strike}${item.direction === 'call' ? 'C' : 'P'}`
 export const formatInquiryDateTime = value => new Date(value).toLocaleString('zh-CN', { hour12: false })
@@ -25,7 +26,7 @@ export function exportInquiryRecords(filename, items) {
   const records = items.flatMap(item => (item.status === 'quoted' ? item.quotes : [null]).map(quote => [
     item.name, item.code, structure(item), item.tenor, item.size,
     quote?.rate ?? '', quote?.capacity ?? '', quote?.knockout ?? item.knockout, quote?.exercise ?? item.exercise,
-    quote?.dividend ?? item.dividend, item.currency, inquiryStatusLabel(item), formatInquiryDateTime(item.createdAt),
+    quote?.dividend ?? item.dividend, item.currency, replyLabel(item, quote), formatInquiryDateTime(item.createdAt),
   ]))
   return downloadXls(filename, header, records)
 }

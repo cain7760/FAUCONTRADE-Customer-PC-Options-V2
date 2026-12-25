@@ -4,17 +4,17 @@ import { buildInquiryItems, calculateOptionFee, canAutoQuoteBatch, createInitial
 import { filterInquiryRecords } from './inquiryRecords.js'
 import { REINQUIRY_DEMO_DELAY_MS, useOptionsInquiry } from './useOptionsInquiry.js'
 
-test('inquiry validation enforces independent selection limits and strike bounds', () => {
+test('inquiry validation enforces required numbers and independent selection limits without numeric ranges', () => {
   assert.equal(validateInquiry({ ...defaultDraft(), direction: 'put' }), '目前仅支持看涨期权')
   assert.equal(validateInquiry(defaultDraft()), '')
-  for (const tenor of ['1M','99M']) assert.equal(validateInquiry({ ...defaultDraft(), tenors:[tenor] }), '')
-  for (const tenor of ['0M','100M','30D','1Y']) assert.match(validateInquiry({ ...defaultDraft(), tenors:[tenor] }), /99M/)
-  assert.match(validateInquiry({ ...defaultDraft(), tenors: ['1M', '2M', '3M', '6M', '9M', '12M'] }), /1 至 5/)
-  assert.match(validateInquiry({ ...defaultDraft(), strikes: [80, 90, 95, 100, 103, 105] }), /1 至 5/)
-  for (const strike of [69.99, 120.01, NaN]) assert.match(validateInquiry({ ...defaultDraft(), strikes: [strike] }), /70% 至 120%/)
-  for (const strike of [70, 120]) assert.equal(validateInquiry({ ...defaultDraft(), strikes: [strike] }), '')
-  for (const size of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.match(validateInquiry({ ...defaultDraft(), size }), /整数询价规模/)
-  assert.equal(validateInquiry({ ...defaultDraft(), size: 777 }), '')
+  for (const tenor of ['1M','0M','-1.5M','1000M']) assert.equal(validateInquiry({ ...defaultDraft(), tenors:[tenor] }), '')
+  for (const tenor of ['M','30D','1Y','NaNM']) assert.match(validateInquiry({ ...defaultDraft(), tenors:[tenor] }), /月数/)
+  assert.match(validateInquiry({ ...defaultDraft(), tenors: ['1M', '2M', '3M', '6M'] }), /1 至 3/)
+  assert.match(validateInquiry({ ...defaultDraft(), strikes: [80, 90, 95, 100] }), /1 至 3/)
+  for (const strike of [null, '', ' ', NaN, Infinity]) assert.match(validateInquiry({ ...defaultDraft(), strikes: [strike] }), /执行价/)
+  for (const strike of [-1, 0, 69.99, 120.01, 50000]) assert.equal(validateInquiry({ ...defaultDraft(), strikes: [strike] }), '')
+  for (const size of [null, '', ' ', NaN, Infinity]) assert.match(validateInquiry({ ...defaultDraft(), size }), /询价规模/)
+  for (const size of [0, -1, 1.5, 100000]) assert.equal(validateInquiry({ ...defaultDraft(), size }), '')
   assert.match(validateInquiry({ ...defaultDraft(), strikes: [100, '100'] }), /重复/)
 })
 
@@ -27,9 +27,9 @@ test('catalog permits A shares, Hong Kong shares and indices without prior inqui
 })
 
 test('one inquiry creates every selected tenor and strike combination in a single batch', () => {
-  const batch = buildInquiryItems({ ...defaultDraft(), tenors: ['1M', '2M', '3M', '6M', '9M'], strikes: [80, 90, 100, 103, 105] }, undefined, '2026-11-05T03:00:00Z')
-  assert.equal(batch.length, 25)
-  assert.equal(new Set(batch.map((item) => item.id)).size, 25)
+  const batch = buildInquiryItems({ ...defaultDraft(), tenors: ['1M', '6M', '9M'], strikes: [80, 95, 110] }, undefined, '2026-11-05T03:00:00Z')
+  assert.equal(batch.length, 9)
+  assert.equal(new Set(batch.map((item) => item.id)).size, 9)
   assert.equal(new Set(batch.map((item) => item.batchId)).size, 1)
   assert.ok(batch.every((item) => item.status === 'pending' && item.quotes.length === 0 && item.size === 500))
   assert.ok(batch.every((item) => item.account === 'TZS_T0'))
@@ -111,7 +111,7 @@ test('customer flow resolves together, rejects duplicate pending requests, and c
   })
   const draft = { ...defaultDraft(), account: 'TZS_T1', tenors: ['1M', '2M'] }
   const originalCount = store.items.value.length
-  assert.throws(() => store.submitInquiry({ ...draft, strikes: [130] }), /70% 至 120%/)
+  assert.throws(() => store.submitInquiry({ ...draft, strikes: ['abc'] }), /执行价/)
   assert.equal(store.items.value.length, originalCount)
   const submitted = store.submitInquiry(draft)
   assert.equal(submitted.length, 2)
@@ -167,7 +167,7 @@ test('bulk inquiries are atomic when a later instrument is pending, invalid, or 
   const before = JSON.stringify(store.items.value)
   assert.throws(() => store.submitInquiries([firstDraft, pendingDraft]), /正在询价/)
   assert.equal(JSON.stringify(store.items.value), before)
-  assert.throws(() => store.submitInquiries([firstDraft, { ...pendingDraft, strikes: [130] }]), /70% 至 120%/)
+  assert.throws(() => store.submitInquiries([firstDraft, { ...pendingDraft, strikes: ['abc'] }]), /执行价/)
   assert.equal(JSON.stringify(store.items.value), before)
   assert.throws(() => store.submitInquiries([firstDraft, { ...firstDraft }]), /重复批量询价/)
   assert.equal(JSON.stringify(store.items.value), before)
@@ -245,10 +245,10 @@ test('re-inquiry expires old unquoted rows for the whole instrument and ignores 
   assert.equal(store.items.value.find(item => item.id === empty.id).status, 'expired')
 })
 
-test('inquiry form starts with empty required selections and unrestricted default rules', () => {
+test('普通询价初始状态不预选任何必填参数', () => {
   const draft = createInquiryFormDraft()
   assert.deepEqual({ code:draft.code, size:draft.size, tenors:draft.tenors, strikes:draft.strikes }, { code:'', size:null, tenors:[], strikes:[] })
-  assert.deepEqual([draft.knockout,draft.exercise,draft.dividend,draft.currency], ['无要求','无要求','无要求','CNY'])
+  assert.deepEqual([draft.knockout,draft.exercise,draft.dividend,draft.currency], ['','','无要求',''])
   draft.tenors.push('1M')
   assert.deepEqual(createInquiryFormDraft().tenors, [])
 })

@@ -1,12 +1,13 @@
 // 智能询价一句话解析：规则解析 + 槽位合并 + 消歧。纯函数，不依赖 Vue。
-import { smartInstruments as defaultInstruments, instrumentMarketLabel, inquiryLimits, inquirySelectionLimit } from './inquiryModel.js'
+import { smartInstruments as defaultInstruments, instrumentMarketLabel, createInquiryFormDraft, missingInquiryParameters, inquiryLimits, inquirySelectionLimit, selectionLimitMessage } from './inquiryModel.js'
 
 export const smartInquiryExamples = [
-  '茅台 500 万，1 个月和 2 个月，执行价 100 和 103，协商敲出，T+1',
-  '腾讯 1000 万 1M 100C',
+  '茅台 500 万，1 个月和 2 个月，执行价 100 和 103，协商敲出，CNY，T+1',
+  '腾讯 1000 万 9M，执行价 95 和 110，主3创2，USD，T+5',
   '中国平安 500 万，1 个月，执行价 100',
 ]
 
+const currencyNames = { 人民币: 'CNY', 美元: 'USD', 美金: 'USD', 港币: 'HKD', 港元: 'HKD' }
 const ALIASES = [
   ['贵州茅台', '600519'], ['茅台', '600519'],
   ['腾讯控股', '00700'], ['腾讯', '00700'],
@@ -22,16 +23,12 @@ const ALIASES = [
 const CHINESE_NUMBERS = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 百: 100, 千: 1000 }
 
 export function createSmartDraft() {
-  return {
-    explicit: {}, codes: [], size: null, tenors: [], strikes: [],
-    knockout: '无要求', exercise: '无要求', dividend: '无要求',
-  }
+  return { ...createInquiryFormDraft(), codes: [] }
 }
 
 export function cloneSmartDraft(draft) {
   return {
     ...createSmartDraft(), ...draft,
-    explicit: { ...draft?.explicit },
     codes: [...(draft?.codes || [])],
     tenors: [...(draft?.tenors || [])],
     strikes: [...(draft?.strikes || [])],
@@ -43,29 +40,21 @@ export function smartComboCount(draft) {
 }
 
 export function missingSmartField(draft) {
-  if (!draft.codes.length) return 'instrument'
-  if (!draft.size) return 'size'
-  if (!draft.tenors.length) return 'tenors'
-  if (!draft.strikes.length) return 'strikes'
-  return ''
+  return missingInquiryParameters(draft)[0]?.key || ''
 }
 
-export function smartDraftToInquiryDrafts(draft, catalog = defaultInstruments) {
-  return draft.codes.map((code) => {
-    const instrument = catalog.find((item) => item.code === code)
-    return {
-      code,
-      direction: 'call',
-      size: Number(draft.size),
-      tenors: [...draft.tenors],
-      strikes: [...draft.strikes],
-      knockout: draft.knockout,
-      exercise: draft.exercise,
-      dividend: draft.dividend,
-      currency: instrument?.currency || 'CNY',
-      smartInquiry: true,
-    }
-  })
+export function smartDraftToInquiryDrafts(draft) {
+  return draft.codes.map(code => ({
+    code, currency: draft.currency, direction: 'call',
+    size: draft.size,
+    tenors: [...draft.tenors],
+    strikes: [...draft.strikes],
+    knockout: draft.knockout,
+    exercise: draft.exercise,
+    dividend: '无要求',
+    smartInquiry: true,
+    ...(draft.reinquirySourceIds && { reinquirySourceIds: draft.reinquirySourceIds }),
+  }))
 }
 
 function marketOf(instrument) {
@@ -94,6 +83,10 @@ function chineseNumber(value) {
 }
 
 export function assessSmartDraft(draft) {
+  if (draft.codes.length > inquirySelectionLimit) {
+    return { status: 'error', draft: { ...draft, codes: [], choices: [] },
+      message: selectionLimitMessage('标的') + '请重新提供标的，其他参数已保留。' }
+  }
   if (draft.choices?.length) {
     const [choice] = draft.choices
     return { status: 'disambiguate', draft, ...choice }
@@ -109,14 +102,19 @@ export function assessSmartDraft(draft) {
 export function applyInstrumentChoice(draft, codes) {
   const next = cloneSmartDraft(draft)
   next.choices = draft.choices?.slice(1)
-  next.codes = [...new Set([...next.codes, ...codes])]
+  const insertAt = next.codes.indexOf(draft.choices?.[0]?.beforeCode)
+  next.codes.splice(insertAt < 0 ? next.codes.length : insertAt, 0, ...codes)
+  next.codes = unique(next.codes)
+  if (next.codes.length > inquirySelectionLimit && draft.codes.length < inquirySelectionLimit) {
+    return { ...assessSmartDraft(draft), message: selectionLimitMessage('标的') + '请在以下候选中选择一个。' }
+  }
   return assessSmartDraft(next)
 }
 
 const unique = values => [...new Set(values)]
 export function parseSmartInquiry(rawText, current = createSmartDraft(), catalog = defaultInstruments) {
-  const text = String(rawText || '').normalize('NFKC').trim()
-    .replace(/(\d),(?=\d{3}(?:,\d{3})*\s*万)/g, '$1')
+  const text = String(rawText ?? '').normalize('NFKC').trim()
+    .replace(/(\d),(?=\d{3}(?:,\d{3})*(?:\.\d+)?\s*万)/g, '$1')
     .replace(/[零一二两三四五六七八九十百千]+(?=\s*(?:个?月|万|亿|连板))/g, chineseNumber)
   const draft = cloneSmartDraft(current)
   const reject = message => ({ status: 'reject', message, draft })
@@ -161,51 +159,84 @@ export function parseSmartInquiry(rawText, current = createSmartDraft(), catalog
   }
   function setRule(key, value) {
     draft[key] = value
-    draft.explicit[key] = true
   }
-  take(/协商敲出|5\s*连板|敲出(?:规则)?(?:改成|改为)?无要求|无敲出/g,
-    v => setRule('knockout', v.startsWith('5') ? '5连板' : v === '协商敲出' ? v : '无要求'))
-  take(/T\s*\+\s*1(?!\d)|(?:最快)?行权日?(?:改成|改为)?无要求/gi, v => setRule('exercise', /T/i.test(v) ? 'T+1' : '无要求'))
-  take(/分红调整|分红(?:规则)?(?:改成|改为)?无要求/g, v => setRule('dividend', v === '分红调整' ? v : '无要求'))
-  if (/分红不调整|T\s*\+|\d+\s*连板/i.test(rest)) return reject('请使用协商敲出或 5 连板、T+1、分红调整，也可以选无要求。')
+  // 单独回复「无要求」只回答当前追问，不替另一个必填项做选择。
+  const requested = missingSmartField(current)
+  if (['knockout', 'exercise'].includes(requested) && /^无要求[。!]*$/.test(text)) {
+    setRule(requested, '无要求')
+    return assessSmartDraft(draft)
+  }
+  take(/敲出(?:规则)?(?:和|、|与)(?:最快)?行权日?都?无要求/g, () => {
+    setRule('knockout', '无要求')
+    setRule('exercise', '无要求')
+  })
+  const currencies = []
+  take(/(?:结算币种|币种)?\s*(?:改成|改为|换成|调整为|为|是|用|:)?\s*(CNY|USD|HKD|人民币|美元|美金|港币|港元)(?:\s*结算)?/gi,
+    (_, value) => currencies.push(currencyNames[value] || value.toUpperCase()))
+  if (unique(currencies).length > 1) return reject('每次询价只能选择一种币种，请选择 CNY、USD 或 HKD。')
+  if (currencies.length) setRule('currency', currencies[0])
+  take(/主\s*[3三]\s*创\s*[2二两]|协商敲出|5\s*连板|敲出(?:规则)?\s*(?:改成|改为|:)?\s*无要求|无敲出/g,
+    v => setRule('knockout', v.startsWith('主') ? '主3创2' : v.startsWith('5') ? '5连板' : v === '协商敲出' ? v : '无要求'))
+  take(/T\s*(?:\+|加)\s*([15一五])(?!\d)|(?:最快)?行权日?\s*(?:改成|改为|:)?\s*无要求/gi,
+    (_, days) => setRule('exercise', days ? (/[5五]/.test(days) ? 'T+5' : 'T+1') : '无要求'))
+  take(/分红(?:规则)?(?:改成|改为)?无要求/g, () => setRule('dividend', '无要求'))
+  if (/分红/.test(rest)) return reject('询价时不指定分红规则，分红条款以返回的报价为准。')
+  if (/T\s*(?:\+|加)|\d+\s*连板/i.test(rest)) return reject('敲出规则支持主3创2、5连板、协商敲出，最快行权日支持 T+1、T+5，也可选无要求。')
 
   const expecting = Object.keys(draft.errors)[0] || missingSmartField(draft)
+  rest = rest.replace(/(^|[^\d.])\.(?=\d)/g, (_, prefix) => prefix + '0.')
   if (/^-?\d+(\.\d+)?$/.test(rest.trim())) {
-    if (expecting === 'size' && !catalog.some(item => item.code === rest)) rest += '万'
-    else if (expecting === 'tenors' && !catalog.some(item => item.code === rest.trim())) rest += '个月'
+    if (expecting === 'size') rest += '万'
+    else if (expecting === 'tenors') rest += '个月'
   }
   take(/(-?\d+(?:\.\d+)?)\s*(亿|千万|万)|(?:规模|本金)(?:改为|改成)?\s*(-?\d+(?:\.\d+)?)(?![\d.]|\s*万)/g, (_, num, unit, raw) => {
     const size = Number(num || raw) * (unit === '亿' ? 10000 : unit === '千万' ? 1000 : 1)
-    setField('size', size, (!Number.isSafeInteger(size) || size <= 0) && '询价规模需要大于 0 的整数（万）。')
+    setField('size', size, !Number.isFinite(size) && '请输入数字格式的询价规模。')
   })
 
   // 自定义期限可接在已点选的期限之后，例如「期限1M、4」。
-  rest = rest.replace(/期限\s*(\d+M?(?:\s*[、,，和]\s*\d+M?)*)$/i,
-    (_, values) => values.replace(/\d+M?/gi, value => /M$/i.test(value) ? value : `${value}M`))
+  rest = rest.replace(/期限\s*(?:改成|改为|:)?\s*([+-]?\d+(?:\.\d+)?M?(?:\s*[、,，和]\s*[+-]?\d+(?:\.\d+)?M?)*)\s*$/i,
+    (_, values) => values.replace(/\d+(?:\.\d+)?M?/gi, value => /M$/i.test(value) ? value : `${value}M`))
   const months = []
   take(/(-?\d+(?:\.\d+)?)\s*(?:个?\s*月|M(?![A-Za-z]))|半年/gi, (_, value) => months.push(Number(value || 6)))
   if (months.length) {
     const tenors = unique(months.map(m => `${m}M`))
-    setField('tenors', tenors, months.some(m => m < 1 || m > 99) ? '期限范围是 1–99M。'
-      : tenors.length > inquirySelectionLimit && '期限最多选择 5 个。')
+    setField('tenors', tenors, !months.every(Number.isFinite) ? '期限请填写数字月数。'
+      : tenors.length > inquirySelectionLimit && selectionLimitMessage('期限'))
   }
   const byCode = new Map(catalog.map(item => [item.code, item]))
   const codes = [], names = []
+  // 优先匹配长名称以避免别名冲突，最终按原句顺序展示标的。
+  const positions = new Map()
+  const rememberPosition = (key, token) => positions.set(key, Math.min(positions.get(key) ?? Infinity, text.toUpperCase().indexOf(token.toUpperCase())))
+  const position = code => positions.get(code) ?? positions.get(byCode.get(code)?.name)
   delete draft.errors.instrument
-  take(/\b(HSCEI|HSTECH|HSI|\d{5,6})\b/gi, value => {
-    if (byCode.has(value.toUpperCase())) codes.push(value.toUpperCase())
+  // 明确给出的执行价也可能是五、六位数，不能把它当作证券代码。
+  const strikeList = /(?:执行价|行权价)\s*(?:改为|改成|:)?\s*(?:[+-]?\d+(?:\.\d+)?[%C]?\s*[,、和]\s*)*[+-]?$/i
+  const numericReply = expecting === 'strikes' && /^[\d.%,、和+\s-]+$/.test(rest)
+  rest = rest.replace(/\b(?:HSCEI|HSTECH|HSI|\d{5,6})\b/gi, (value, index) => {
+    if (/^\d/.test(value) && (numericReply || strikeList.test(rest.slice(0, index))
+      || rest[index - 1] === '.' || /^(?:\.|\s*%)/.test(rest.slice(index + value.length)))) return value
+    changed = true
+    if (byCode.has(value.toUpperCase())) {
+      codes.push(value.toUpperCase())
+      rememberPosition(value.toUpperCase(), value)
+    }
     else draft.errors.instrument = `未识别代码 ${value}，请核对标的。`
+    return ' '
   })
   const entries = [...catalog.map(item => [item.name, item.code]), ...ALIASES].sort((a,b) => b[0].length - a[0].length)
   for (const [name, code] of entries) {
     if (!rest.includes(name) || !byCode.has(code)) continue
     names.push(byCode.get(code).name)
+    rememberPosition(byCode.get(code).name, name)
     rest = rest.replaceAll(name, ' ')
   }
   const a = /A股|沪市|深市/i.test(rest), h = /港股|H股/i.test(rest)
   const choices = []
   if (rest.includes('平安')) {
-    choices.push({ candidates: catalog.filter(c => c.name.includes('平安')).map(candidateOf), message: '「平安」可能指以下标的，你想询哪个？' })
+    rememberPosition('平安', '平安')
+    choices.push({ at: positions.get('平安'), candidates: catalog.filter(c => c.name.includes('平安')).map(candidateOf), message: '「平安」可能指以下标的，你想询哪个？' })
     rest = rest.replaceAll('平安', ' ')
   }
   if (names.length > 1 && (a || h)) return reject('多标的指定市场时，请分别提供标的代码。')
@@ -213,31 +244,33 @@ export function parseSmartInquiry(rawText, current = createSmartDraft(), catalog
     if (codes.some(code => byCode.get(code).name === name)) continue
     const matches = catalog.filter(item => item.name === name && (a === h || marketOf(item) === (h ? 'HK' : 'A')))
     if (matches.length > 1 && !(a && h)) {
-      choices.push({ candidates: matches.map(candidateOf), message: `${name}有 A股和港股两个标的，你要询哪个？` })
+      choices.push({ at: positions.get(name), candidates: matches.map(candidateOf), message: `${name}有 A股和港股两个标的，你要询哪个？` })
     } else if (!matches.length) draft.errors.instrument = `未找到符合市场要求的${name}，请提供代码。`
     else codes.push(...matches.map(item => item.code))
   }
   if (!codes.length && !choices.length && current.errors?.instrument && !draft.errors.instrument) draft.errors.instrument = current.errors.instrument
   if (codes.length || choices.length) {
     changed = true
-    draft.codes = unique(codes)
-    draft.choices = choices
+    draft.codes = unique(codes).sort((a, b) => position(a) - position(b))
+    draft.choices = choices.sort((a, b) => a.at - b.at).map(choice => ({
+      ...choice, beforeCode: draft.codes.find(code => position(code) > choice.at),
+    }))
   }
   rest = rest.replace(/沪市|深市|[AH]股|港股/gi, ' ')
   const strikes = []
   const explicitStrike = /执行价|行权价|\d\s*[%C]/i.test(rest)
   take(/-?\d+(?:\.\d+)?\s*[%C]?/gi, token => {
     const value = parseFloat(token)
-    if (!explicitStrike && !draft.size && expecting !== 'strikes') {
+    if (!explicitStrike && draft.size == null && expecting !== 'strikes') {
       draft.errors.size = `“${token.trim()}”指规模还是执行价？请注明，例如「500 万」或「执行价 100」。`
     } else strikes.push(value)
   })
   if (strikes.length) {
     const values = unique(strikes)
-    setField('strikes', values, values.some(v => v < 70 || v > 120) ? '执行价范围是 70–120。'
-      : values.length > inquirySelectionLimit && '执行价最多选择 5 个。')
+    setField('strikes', values, !values.every(Number.isFinite) ? '请输入数字格式的执行价。'
+      : values.length > inquirySelectionLimit && selectionLimitMessage('执行价'))
   }
-  const unknown = rest.replace(/请问|帮我|帮忙|我想|我要|询一下|询个价|询价|问价|报价|看看|买|一下|看涨|香草|期权|标的|代码|名义本金|本金|规模|期限|执行价|行权价|改成|改为|换成|调整为|改到|都要|最快行权日|敲出规则|分红规则|规则|各|每组|和|与|及|的|为|是|[，。；,、;：:()\s/+]/g, '')
+  const unknown = rest.replace(/请问|帮我|帮忙|我想|我要|询一下|询个价|询价|问价|报价|看看|买|一下|看涨|香草|期权|标的|代码|名义本金|本金|规模|期限|执行价|行权价|改成|改为|换成|调整为|改到|都要|最快行权日|行权日|敲出规则|规则|各|每组|和|与|及|的|为|是|[，。；,、;：:()\s/+]/g, '')
   if (!draft.codes.length && !draft.choices?.length && !draft.errors.instrument) {
     return { status: 'need', missing: 'instrument', draft,
       message: unknown ? `未识别到标的「${unknown}」，请提供名称或代码。` : '你想询哪个标的？可输入名称或代码。',

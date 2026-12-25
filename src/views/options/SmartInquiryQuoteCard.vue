@@ -2,27 +2,31 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { Clock, RefreshRight } from '@element-plus/icons-vue'
 import OutlineActionButton from '../../components/OutlineActionButton.vue'
-import { inquiryLimits, inquiryRuleFields, quoteIsBest } from './inquiryModel.js'
+import InquiryFeedbackState from './InquiryFeedbackState.vue'
+import { inquiryLimits } from './inquiryModel.js'
+import { feedbackRows, formatInquiryValue, inquiryColumns } from './inquiryTable.js'
 
 const props = defineProps({
   itemIds: { type: Array, required: true },
   items: { type: Array, required: true },
   paused: Boolean,
-  requoting: Boolean,
 })
 const emit = defineEmits(['reinquire', 'modify', 'progress'])
 
 const now = ref(Date.now())
 const cardItems = computed(() => props.itemIds
   .map(id => props.items.find(item => item.id === id)).filter(Boolean))
-const formatAmount = value => Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 })
-const cards = computed(() => cardItems.value.flatMap(item =>
-  item.quotes.length ? item.quotes.map(quote => ({ item, quote })) : [{ item }]))
+const cards = computed(() => cardItems.value.flatMap(feedbackRows))
+const labels = Object.fromEntries(inquiryColumns.map(({ key, label }) => [key, label]))
+const metrics = ['structure', 'tenor', 'currency', 'rate', 'feedback', 'size']
+const details = ['rules', 'remark', 'inquiryNo']
 const returnedCount = computed(() => cardItems.value.filter(item => item.status !== 'pending').length)
 const allReturned = computed(() => cardItems.value.length > 0 && returnedCount.value >= cardItems.value.length)
-const anyQuoted = computed(() => cardItems.value.some(item => item.status === 'quoted'))
-const emptyCount = computed(() => cardItems.value.filter(item => item.status === 'empty').length)
-const allExpired = computed(() => allReturned.value && !anyQuoted.value && emptyCount.value < cardItems.value.length)
+const resultTitle = computed(() => {
+  if (!allReturned.value) return '询价进度'
+  const states = new Set(cards.value.map(row => row.reply))
+  return states.size === 1 && !states.has('已反馈') ? cards.value[0].reply : '报价完成'
+})
 watch(returnedCount, () => emit('progress'))
 const expiresAt = computed(() => {
   const times = cardItems.value.filter(item => item.status === 'quoted' && item.expiresAt)
@@ -53,8 +57,8 @@ const steps = computed(() => [
 <template>
   <section class="smart-quote-card" aria-label="询价报价">
     <header class="smart-quote-head">
-      <strong>{{ allExpired ? '报价已失效' : allReturned ? (anyQuoted ? '报价完成' : '暂无报价') : '询价进度' }} · {{ cardItems.length }} 个组合</strong>
-      <span v-if="allReturned && anyQuoted && countdown" class="smart-countdown" :class="{ warning: remainingMs <= inquiryLimits.warningMs }">
+      <strong>{{ resultTitle }} · {{ cardItems.length }} 个组合</strong>
+      <span v-if="allReturned && countdown" class="smart-countdown" :class="{ warning: remainingMs <= inquiryLimits.warningMs }">
         <el-icon><Clock /></el-icon>有效期 {{ countdown }}
       </span>
     </header>
@@ -65,56 +69,36 @@ const steps = computed(() => [
         <span>{{ step.label }}</span>
       </li>
     </ol>
-    <p v-else-if="allExpired" class="smart-quote-done">本轮报价已失效，可按原参数重询或修改参数。</p>
-    <p v-else-if="emptyCount" class="smart-quote-done">{{ emptyCount === cardItems.length ? '本轮暂无报价' : `其中 ${emptyCount} 个组合暂无报价` }}，可稍后重询。</p>
     <div class="smart-quote-list">
-      <article v-for="{ item, quote } in cards" :key="quote?.id ?? item.id" class="smart-quote-item">
+      <article v-for="row in cards" :key="row.id" class="smart-quote-item">
         <header class="smart-instrument">
-          <div class="symbol-tags">
-            <strong>{{ item.name }}（{{ item.code }}）</strong>
-            <span title="结算币种">{{ item.currency }}</span>
-          </div>
-          <span v-if="quote">参考名义本金 {{ formatAmount(quote.capacity) }}万</span>
+          <strong>{{ row.item.name }}（{{ row.item.code }}.{{ row.item.market }}）</strong>
+          <span class="smart-reply">{{ labels.reply }} <InquiryFeedbackState :row="row" /></span>
+          <el-button type="primary" size="small" :disabled="paused || !allReturned"
+            @click="emit('reinquire', [row.item])">重询</el-button>
         </header>
         <dl class="smart-quote-main">
-          <div>
-            <dt>结构 / 期限</dt>
-            <dd>{{ item.strike }}{{ item.direction === 'call' ? 'C' : 'P' }} {{ item.tenor }}</dd>
-          </div>
-          <div>
-            <dt>询价规模</dt>
-            <dd>{{ formatAmount(item.size) }}万</dd>
-          </div>
-          <div v-if="quote">
-            <dt>报价(%)</dt>
-            <dd :class="{ 'smart-best': quoteIsBest(item, quote) }">
-              <template v-if="item.status === 'expired'">
-                <s>{{ quote.rate.toFixed(2) }}%</s>
-              </template>
-              <template v-else>{{ quote.rate.toFixed(2) }}%</template>
-              <span v-if="quoteIsBest(item, quote)" class="option-best" aria-label="最优报价">优</span>
+          <div v-for="key in metrics" :key="key">
+            <dt>{{ labels[key] }}</dt>
+            <dd :class="key" :title="key === 'rate' && row.quote?.isBest ? '最优报价' : undefined">
+              {{ formatInquiryValue(row, key) }}
             </dd>
-            <span v-if="item.status === 'expired'" class="smart-quote-expired">报价已失效</span>
-          </div>
-          <div v-else class="smart-quote-state" :class="{ pending: item.status === 'pending' }">
-            <dt v-if="item.status === 'pending'">询价中</dt>
-            <dt v-else>{{ item.status === 'empty' ? '暂无报价' : '报价已失效' }}</dt>
           </div>
         </dl>
-        <dl v-if="quote" class="smart-quote-rules">
-          <div v-for="rule in inquiryRuleFields" :key="rule.key">
-            <dt>{{ rule.label }}</dt>
-            <dd>{{ quote[rule.key] }}</dd>
+        <dl class="smart-quote-details">
+          <div v-for="key in details" :key="key">
+            <dt>{{ labels[key] }}</dt>
+            <dd>{{ formatInquiryValue(row, key) }}</dd>
           </div>
         </dl>
       </article>
     </div>
     <p class="smart-quote-done">模拟报价仅供参考</p>
     <footer class="smart-quote-actions">
-      <OutlineActionButton :disabled="paused || requoting || !allReturned" @click="emit('reinquire', itemIds)">
-        <el-icon><RefreshRight /></el-icon>重询
+      <OutlineActionButton v-if="cardItems.length > 1" :disabled="paused || !allReturned" @click="emit('reinquire', cardItems)">
+        <el-icon><RefreshRight /></el-icon>全部重询
       </OutlineActionButton>
-      <el-button class="smart-secondary" :disabled="paused || requoting || !allReturned" @click="emit('modify')">改参数再询</el-button>
+      <el-button class="smart-secondary" :disabled="paused || !allReturned" @click="emit('modify')">改参数再询</el-button>
     </footer>
   </section>
 </template>
@@ -138,24 +122,26 @@ const steps = computed(() => [
 .smart-quote-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;padding:4px 10px 0}
 .smart-quote-item{min-width:0;padding:10px 12px;border-radius:6px;background:var(--el-fill-color-blank);line-height:18px;font-variant-numeric:tabular-nums}
 .smart-quote-item dl,.smart-quote-item dd{margin:0}
-.smart-instrument{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:4px 8px}
-.smart-instrument strong{font-size:13px}
-.smart-instrument .symbol-tags{margin:0}
-.smart-instrument .symbol-tags>span{padding-block:0;font-size:12px;line-height:20px}
-.smart-instrument>span,.smart-quote-item dt,.smart-quote-expired,.smart-quote-main s{color:var(--el-text-color-secondary)}
-.smart-quote-main,.smart-quote-rules{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;overflow-wrap:anywhere}
-.smart-quote-main{padding:10px 0}
-.smart-quote-main>div{display:grid;align-content:start;gap:3px}
-.smart-quote-main>div:nth-child(2){justify-items:center}
-.smart-quote-main>div:last-child{justify-items:end}
-.smart-quote-main dd{display:flex;align-items:center;gap:4px;font-size:15px;line-height:20px;font-weight:600}
-.smart-best{color:#e3c269}
-.option-best{padding:0 3px;border-radius:3px;background:#b15b6a;color:#fff;font-size:11px;font-weight:400;line-height:16px}
-.smart-quote-state.pending dt{color:#8cb6c7}
-.smart-quote-rules{padding-top:9px;border-top:1px solid var(--el-border-color-light)}
-.smart-quote-rules dd{padding-top:3px}
-.smart-quote-rules>div:nth-child(2){text-align:center}
-.smart-quote-rules>div:last-child{text-align:right}
+.smart-instrument { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+.smart-instrument strong { margin-right:auto; font-size:13px; overflow-wrap:anywhere; }
+.smart-instrument .el-button { width:48px; height:24px; font-weight:600; }
+.smart-reply { display:flex; gap:6px; align-items:center; line-height:20px; }
+.smart-reply, .smart-quote-item dt { color:var(--el-text-color-secondary); }
+.smart-quote-main {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px 4px;
+  padding:10px 0;
+}
+.smart-quote-main>div:nth-child(3n+2) { text-align:center; }
+.smart-quote-main>div:nth-child(3n) { text-align:right; }
+.smart-quote-main dd { padding-top:2px; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.smart-quote-main .structure { color:#ff3039; }
+.smart-quote-main .rate, .smart-quote-main .feedback { color:#429fff; }
+.smart-quote-details { display:grid; gap:5px; padding-top:8px; border-top:1px solid var(--el-border-color-light); }
+.smart-quote-details>div { display:flex; justify-content:space-between; gap:10px; }
+.smart-quote-details dt { flex:none; }
+.smart-quote-details dd { overflow-wrap:anywhere; white-space:pre-wrap; text-align:right; }
 .smart-quote-actions{display:flex;gap:8px;padding:10px;border-top:1px solid var(--el-border-color-lighter)}
 .smart-quote-actions .el-button{margin:0;font-size:12px}
 .smart-quote-actions :deep(.ft-outline-action){height:32px;padding:0 14px}

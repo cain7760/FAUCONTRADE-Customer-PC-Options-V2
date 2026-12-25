@@ -8,7 +8,6 @@ const props = defineProps({
   modelValue: Boolean,
   paused: Boolean,
   submitDrafts: { type: Function, required: true },
-  reinquireItems: { type: Function, required: true },
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -163,7 +162,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
     <div class="smart-window-body">
-      <SmartInquiryPanel ref="panel" :visible="modelValue" :paused="paused" :submit-drafts="submitDrafts" :reinquire-items="reinquireItems" />
+      <SmartInquiryPanel ref="panel" :visible="modelValue" :paused="paused" :submit-drafts="submitDrafts" />
     </div>
     <template v-if="!fullscreen">
       <div v-for="dir in ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']" :key="dir"

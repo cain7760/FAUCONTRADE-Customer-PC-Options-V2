@@ -12,8 +12,8 @@ test('reads independent rows for same instrument with different sizes and tenors
 test('matches numeric identifiers and market suffixes; blank names derive from code',()=>{
  for(const [code,expected] of [[1,'000001'],['000001SZ','000001'],['00700.HK','00700'],[700,'00700'],['HSCEI','HSCEI']]){const row=[...valid];row[0]='';row[1]=code;const parsed=parseBatchWorkbook(buffer([row]))[0];assert.equal(parsed.draft.code,expected);assert.equal(parsed.errors.length,0)}
 })
-test('reports rejected directions, bounds, enums and code-name mismatch',()=>{
- for(const [column,value,match] of [[2,'看跌',/看涨/],[3,1.5,/整数/],[4,'1M',/执行价/],[5,'100M',/99M/],[7,'其他',/敲出/],[1,'600570',/不匹配/]]){const row=[...valid];row[column]=value;assert.match(parseBatchWorkbook(buffer([row]))[0].errors.join('；'),match)}
+test('reports rejected directions, missing numbers, enums and code-name mismatch',()=>{
+ for(const [column,value,match] of [[2,'看跌',/看涨/],[3,'',/规模/],[4,'',/执行价/],[4,'1M',/执行价/],[5,'M',/月数/],[7,'其他',/敲出/],[1,'600570',/不匹配/]]){const row=[...valid];row[column]=value;assert.match(parseBatchWorkbook(buffer([row]))[0].errors.join('；'),match)}
 })
 test('rejects formulas, wrong headers, empty files, too many rows, duplicate rows',()=>{
  assert.match(parseBatchWorkbook(buffer([valid],ws=>ws.D2.f='100'))[0].errors.join('；'),/公式/)
@@ -25,7 +25,11 @@ test('rejects formulas, wrong headers, empty files, too many rows, duplicate row
 test('understands Excel percent format without guessing ordinary decimals',()=>{
  const row=[...valid];row[4]=.8
  assert.equal(parseBatchWorkbook(buffer([row],ws=>ws.E2.z='0%'))[0].draft.strikes[0],80)
- assert.match(parseBatchWorkbook(buffer([row]))[0].errors.join('；'),/执行价/)
+ row[3]=0
+ row[5]='150.5M'
+ const imported=parseBatchWorkbook(buffer([row]))[0]
+ assert.deepEqual(imported.errors,[])
+ assert.equal(imported.draft.strikes[0],0.8)
 })
 test('downloaded template has no accidental sample inquiries',()=>{
  assert.throws(()=>parseBatchWorkbook(fs.readFileSync(new URL('../../../public/templates/option-inquiry-template.xlsx',import.meta.url))),/没有可导入/)

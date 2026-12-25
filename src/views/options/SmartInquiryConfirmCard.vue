@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import OptionInquiryForm from './OptionInquiryForm.vue'
 import OptionDirectionBadge from './OptionDirectionBadge.vue'
-import { inquiryLimits, inquiryRuleFields, instrumentMarketLabel, smartInstruments as instruments } from './inquiryModel.js'
+import { formatInquiryAmount, inquiryLimits, inquiryParameterFields, instrumentMarketLabel, smartInstruments as instruments } from './inquiryModel.js'
 import { smartComboCount } from './smartInquiryParser.js'
 
 const props = defineProps({
@@ -23,7 +23,6 @@ const isEditing = computed(() => editing.value && !props.superseded)
 const preview = computed(() => editor.value?.selection ?? props.draft)
 const comboCount = computed(() => smartComboCount(preview.value))
 const comboWarning = computed(() => comboCount.value > inquiryLimits.combinations)
-const ruleLabel = (key) => props.draft[key] === '无要求' && !props.draft.explicit[key] ? '无要求（默认）' : props.draft[key]
 
 function saveEdit(draft) {
   emit('update:draft', draft)
@@ -38,7 +37,7 @@ function saveEdit(draft) {
       <div v-else class="smart-instruments">
         <div v-for="item in selectedInstruments" :key="item.code" class="smart-instrument">
           <strong>{{ item.name }}</strong>
-          <span>{{ item.code }} · {{ instrumentMarketLabel(item) }} · {{ item.currency }}</span>
+          <span>{{ item.code }} · {{ instrumentMarketLabel(item) }}</span>
         </div>
       </div>
       <OptionDirectionBadge />
@@ -48,21 +47,21 @@ function saveEdit(draft) {
       <dl class="smart-terms">
         <div>
           <dt>{{ draft.codes.length > 1 ? '每标的规模' : '询价规模' }}</dt>
-          <dd>{{ draft.size?.toLocaleString() }} <small>万</small></dd>
+          <dd>{{ formatInquiryAmount(draft.size) }} <small>万</small></dd>
         </div>
         <div>
           <dt>期限</dt>
           <dd><span v-for="tenor in draft.tenors" :key="tenor">{{ tenor }}</span></dd>
         </div>
         <div>
-          <dt>执行价</dt>
+          <dt>执行价（%）</dt>
           <dd><span v-for="strike in draft.strikes" :key="strike">{{ strike }}</span></dd>
         </div>
       </dl>
       <dl class="smart-rules">
-        <div v-for="rule in inquiryRuleFields" :key="rule.key">
+        <div v-for="rule in inquiryParameterFields" :key="rule.key">
           <dt>{{ rule.label }}</dt>
-          <dd>{{ ruleLabel(rule.key) }}</dd>
+          <dd>{{ draft[rule.key] }}</dd>
         </div>
       </dl>
     </template>

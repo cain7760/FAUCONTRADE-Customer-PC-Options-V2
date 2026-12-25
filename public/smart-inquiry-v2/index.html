@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>智能询价 · 对话交互规则说明文档 | Customer PC V2</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #303947; font: 15px/1.72 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif }
+    main { width: min(1060px, 90%); margin: auto; padding: 36px 0 56px }
+    header, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px }
+    header { justify-content: space-between; color: #586272; font-size: 13px }
+    header strong { letter-spacing: .06em; color: #836222 }
+    h1, h2, h3, strong, dt { color: #171e29 }
+    h1 { margin: 20px 0 14px; font-size: clamp(25px, 4vw, 34px); line-height: 1.35 }
+    h2 { margin: 0 0 14px; font-size: 22px }
+    h2 span { color: #966d1e; font-size: 16px; margin-right: 12px }
+    h3 { margin: 22px 0 4px; font-size: 16px }
+    a { color: #265990; text-underline-offset: 4px }
+    nav { margin-bottom: 22px }
+    nav a { text-decoration: none }
+    a:hover { text-decoration: underline }
+    section { padding: 28px 0; border-top: 1px solid #d9dfe5 }
+    .pair { display: grid; grid-template-columns: 1fr 390px; gap: 5%; align-items: start }
+    p { margin: 0 0 12px }
+    dl { display: grid; grid-template-columns: max-content 1fr; margin: 14px 0; font-size: 14px }
+    dt, dd { margin: 0; padding: 10px 0; border-top: 1px solid #e4e8ec }
+    dt { padding-right: 20px; font-weight: 600 }
+    blockquote { border-left: 3px solid #bf9948; background: #faf7ef; margin: 12px 0; padding: 12px 16px }
+    figure { margin: 0; max-width: 390px }
+    img { display: block; width: 100%; border-radius: 7px; background: #1f2125 }
+    figcaption { margin-top: 6px; font-size: 13px; color: #626f80 }
+    figure + figure { margin-top: 24px }
+    @media screen and (max-width: 920px) {
+      main { max-width: 660px; padding-top: 22px }
+      .pair { display: block }
+      figure { margin: 16px auto 0 }
+      dt { padding-right: 12px }
+    }
+    @page { size: A4; margin: 16mm }
+    @media print {
+      main { width: 100%; padding: 0 }
+      body { font-size: 12px }
+      h1 { font-size: 23px }
+      h2 { font-size: 18px }
+      h3 { font-size: 13px; margin-top: 12px }
+      dl { font-size: 12px }
+      dt, dd { padding-block: 6px }
+      nav { display: none }
+      .pair { grid-template-columns: 1fr 42%; gap: 4% }
+      section { padding: 14px 0 }
+      #confirm, #quotes { break-before: page }
+      figure { break-inside: avoid }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><strong>FAUCON TRADE</strong>　Customer PC · 期权交易 V2</div>
+    <a href="https://my.feishu.cn/docx/OjlZd2yRAoc0qOx7CJPcWj7mn9e?from=from_copylink" target="_blank" rel="noopener noreferrer">查阅原版飞书文档 ↗</a>
+  </header>
+  <h1>智能询价 · 对话交互规则说明文档</h1>
+  <nav aria-label="章节">
+    <a href="#parameters">询价参数</a><a href="#confirm">追问与确认</a>
+    <a href="#quotes">报价卡</a><a href="#refill">重询与回填</a>
+    <a href="#new-chat">新会话（新对话）</a>
+  </nav>
+  <section id="parameters" class="pair">
+    <div>
+      <h2><span>01</span>询价参数</h2>
+      <p>当前支持看涨期权。右侧询价面板和智能询价共用以下七项必填参数。对话按下列顺序逐项追问，跳过已明确的参数。</p>
+      <dl>
+        <dt>标的</dt><dd>可输入名称或代码，最多选 3 个标的。同名 A 股和港股需确认市场，也可选「两个都要」，两个市场分别计数。</dd>
+        <dt>询价规模（万）</dt><dd>可选 100、500、1,000，也可自定义数值。多标的共用同一规模，按每个标的分别计算。</dd>
+        <dt>期限</dt><dd>1M、2M、3M、6M、9M。自定义期限按月填写，可带 M。最多选 3 个。</dd>
+        <dt>执行价（%）</dt><dd>80、90、95、100、103、105、110。也可自定义百分比。最多选 3 个。</dd>
+        <dt>敲出规则</dt><dd>主3创2、5连板、协商敲出、无要求，单选。</dd>
+        <dt>币种</dt><dd>CNY、USD、HKD，整轮单选。使用客户指定的币种，即使标的市场不同也不自动改写。</dd>
+        <dt>最快行权日</dt><dd>T+1、T+5、无要求，单选。</dd>
+      </dl>
+      <p>询价规模、期限和执行价均为必填数值，不设上下限，支持小数、零和负数。快捷选项仅供快速填写。敲出规则和最快行权日都需明确选择。单独回答「无要求」只补齐当前追问项。分红条款由报价方反馈，在报价卡的交易规则中展示。</p>
+    </div>
+    <figure>
+      <img src="edit.png" width="780" alt="修改询价参数，已选腾讯控股、1,000 万、9M、95 和 110、主3创2、USD、T+5">
+      <figcaption>图 1　卡内修改与右侧面板使用相同的参数控件。</figcaption>
+    </figure>
+  </section>
+  <section id="confirm" class="pair">
+    <div>
+      <h2><span>02</span>追问与确认</h2>
+      <p>点击「例」开头的示例，内容会填入输入框。可以先修改，再按 Enter 发送。Shift + Enter 换行。</p>
+      <blockquote>腾讯 1000 万 9M，执行价 95 和 110，主3创2，USD</blockquote>
+      <p>这句话只缺最快行权日。系统先回显已识别的六项参数，再提供 T+1、T+5 和无要求三个选项。选择 T+5 后生成确认卡。</p>
+      <h3>缺项和纠错</h3>
+      <p>候选标的重名时，先确认代码和市场。期限和执行价可多选，选完点「就这些」。输入格式错误或选项超过 3 个时，按提示修正该项，已识别的其他参数保留。</p>
+      <h3>核对组合</h3>
+      <p>确认卡顶部展示标的名称、代码、市场和看涨方向。下方列出规模、期限、执行价、敲出规则、币种和最快行权日。多标的时规模标为「每标的规模」。</p>
+      <p>标的数 × 期限数 × 执行价数即组合数。本例为 1 × 1 × 2，共 2 个组合。三项各选 3 个时共 27 个组合。普通面板最多可提交 27 个组合，智能询价单次最多 25 个组合，超限时须减少选项才能提交。需要指定配对时请分开询价。</p>
+      <h3>修改和提交</h3>
+      <p>点「修改」在卡内编辑。「取消」放弃本次修改，「保存修改」返回确认卡并更新组合数。也可在对话中更正参数，生成新确认卡后旧卡失效。</p>
+      <p>只有点击「确认提交询价」才会发起询价。受理时段为 8:30–11:30、12:50–15:00。提交失败时保留参数，可在允许提交时重试。</p>
+    </div>
+    <div>
+      <figure>
+        <img src="prompt.png" alt="系统保留已识别参数，只追问最快行权日">
+        <figcaption>图 2　缺少最快行权日时的追问。</figcaption>
+      </figure>
+      <figure>
+        <img src="confirm.png" alt="确认卡列出 9M、95 和 110 两个执行价，合计两个组合">
+        <figcaption>图 3　提交前可修改这两个组合的参数。</figcaption>
+      </figure>
+    </div>
+  </section>
+  <section id="quotes" class="pair">
+    <div>
+      <h2><span>03</span>报价卡</h2>
+      <p>提交后，左侧「全部询价」按标的分组。对话中按组合显示进度，同一组合有多条反馈时逐条展示。组合数按询价组合计算，核对具体记录时使用询价编号。</p>
+      <dl>
+        <dt>卡片顶部</dt><dd>标的名称、代码及市场后缀、状态、重询按钮。</dd>
+        <dt>第一行</dt><dd>期权结构、期限、币种。本例两个组合分别为 95C 和 110C，期限均为 9M，币种均为 USD。</dd>
+        <dt>第二行</dt><dd>报价(%)、反馈量(万)、询价规模(万)。反馈量取自报价方，询价规模取自客户提交值。两者分开显示。</dd>
+        <dt>明细</dt><dd>交易规则、备注、询价编号。交易规则依次显示敲出规则、最快行权日、分红条款。无备注显示「--」。</dd>
+      </dl>
+      <h3>状态与有效期</h3>
+      <p>等待反馈时显示「--」。收到报价后显示「已反馈」，对应报价下单后显示「已下单」。明确拒绝显示「已拒绝」。报价到期、原轮被重询替代或提交满两小时仍无报价时显示「已过期」。</p>
+      <p>V2 演示中，整轮返回完成后，有效报价统一倒计时 5 分钟，最后 30 秒高亮提示。过期后报价和反馈量显示「--」，保留原询价参数和编号。</p>
+    </div>
+    <figure>
+      <img src="quotes.png" alt="腾讯控股两张报价卡，分别显示结构、期限、币种、报价、反馈量、询价规模、交易规则、备注和询价编号">
+      <figcaption>图 4　逐条反馈与左侧询价表对应。图中为模拟报价。</figcaption>
+    </figure>
+  </section>
+  <section id="refill" class="pair">
+    <div>
+      <h2><span>04</span>重询与回填</h2>
+      <p><strong>点击「重询」只回填参数。</strong>确认提交前，不新增询价记录，原报价仍按原有效期计时。</p>
+      <dl>
+        <dt>表格行内重询</dt><dd>将该行原始七项参数带回右侧询价面板。原询价 500 万、反馈量 200 万时，回填 500 万。</dd>
+        <dt>卡片重询</dt><dd>只将所选组合带回对话确认卡。例如点 95C 的「重询」，只保留 95C、9M，不带入 110C。</dd>
+        <dt>全部重询</dt><dd>多组合时可用，将整轮参数带回确认卡。本例恢复 95 和 110 两个执行价。</dd>
+        <dt>改参数再询</dt><dd>带入原轮参数，点「修改」调整并保存，核对后再提交。</dd>
+      </dl>
+      <p>从「重询」或「全部重询」回填后，原样提交会生成新编号，被替代的原记录显示「已过期」。修改条件后提交按新询价处理，原报价保留原有效期。</p>
+    </div>
+    <figure>
+      <img src="refill.png" alt="单条重询后的确认卡，只有执行价 95，其他六项参数不变">
+      <figcaption>图 5　从 95C 报价卡重询，确认卡只含 1 个组合。</figcaption>
+    </figure>
+  </section>
+  <section id="new-chat">
+    <h2><span>05</span>新会话（新对话）</h2>
+    <p>在「智能询价」标题右侧点击「新对话」，即可在当前窗口重新开始询价。操作立即生效，无需二次确认。</p>
+    <dl>
+      <dt>何时可用</dt><dd>已有对话消息，或输入框含非空白内容时可用。仅有欢迎语和示例且未输入有效内容时禁用。解析参数、提交询价或等待智能询价报价返回期间也禁用。</dd>
+      <dt>清空内容</dt><dd>取消语音输入，清空输入框、对话消息、追问选项、确认卡和报价卡。重置标的、询价规模、期限、执行价、敲出规则、币种和最快行权日。</dd>
+      <dt>恢复初始状态</dt><dd>窗口保持打开，重新显示欢迎语和三条例句，光标回到输入框。新会话独立收集参数，不沿用上轮条件。</dd>
+      <dt>保留内容</dt><dd>已提交的询价仍可在「全部询价」查看，状态和有效期按原规则更新。右侧普通询价面板的输入保持不变。</dd>
+    </dl>
+    <p>只想稍后继续时，关闭窗口即可。重新打开后，当前对话仍保留。</p>
+  </section>
+</main>
+</body>
+</html>

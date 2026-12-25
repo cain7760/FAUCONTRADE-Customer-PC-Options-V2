@@ -1,9 +1,16 @@
 import { ref, watch } from 'vue'
 import { isScheduledEntry, validateOptionOrder } from './optionOrderModel.js'
-import { inquiryLimits, buildInquiryItems, calculateOptionFee, createInitialInquiries, markBestQuotes, resolveInquiryBatch, validateInquiry } from './inquiryModel.js'
+import { inquiryLimits, inquirySelectionLimit, selectionLimitMessage, buildInquiryItems, calculateOptionFee, createInitialInquiries, markBestQuotes, resolveInquiryBatch, validateInquiry } from './inquiryModel.js'
 
 // Module lifetime keeps the prototype's inquiries and opening orders when switching menus.
-const items = ref(createInitialInquiries())
+// 演示编号只在创建询价时分配，筛选、排序、回价沿用同一编号。
+let inquirySerial = 0
+function nextInquiryNo(createdAt) {
+  const beijing = new Date(Date.parse(createdAt) + 8 * 3600000)
+  const stamp = beijing.toISOString().slice(0, 19).replace(/\D/g, '')
+  return 'REQ' + stamp + String(++inquirySerial).padStart(4, '0')
+}
+const items = ref(createInitialInquiries().map(item => ({ ...item, inquiryNo: nextInquiryNo(item.createdAt) })))
 const openingOrders = ref([])
 // 期权独立演示资金，不以权益持仓市值代替账户余额；正式数据由期权资金接口提供。
 const optionAccount = ref({ availableBalance: 0, accountBalance: -1847496.29 })
@@ -23,7 +30,7 @@ function expireUnanswered() {
   items.value = markBestQuotes(items.value.map(item => {
     if (!overdue(item)) return item
     pendingRequests.delete(item.id)
-    return { ...item, status: 'empty' }
+    return { ...item, status: 'empty', timedOut: true }
   }))
 }
 
@@ -94,6 +101,9 @@ function signature(item) {
 
 function submitInquiries(drafts) {
   if (!Array.isArray(drafts) || !drafts.length) throw new Error('请选择需要询价的标的')
+  if (drafts[0].smartInquiry && new Set(drafts.map(draft => draft.code)).size > inquirySelectionLimit) {
+    throw new Error(selectionLimitMessage('标的'))
+  }
   // Prepare and validate every instrument before writing state or starting any timer.
   const batches = drafts.map((draft) => {
     const error = validateInquiry(draft)
@@ -102,6 +112,15 @@ function submitInquiries(drafts) {
   })
   if (drafts[0].smartInquiry && batches.flat().length > inquiryLimits.combinations) {
     throw new Error(`请将询价组合减少到 ${inquiryLimits.combinations} 个以内`)
+  }
+  // 回填不写记录。提交时整组条件未改才替换原轮次，改过条件按新询价处理。
+  const sourceIds = drafts[0].reinquirySourceIds
+  if (sourceIds?.length) {
+    const originals = items.value.filter(item => sourceIds.includes(item.id)).map(signature).sort()
+    const submitted = batches.flat().map(signature).sort()
+    if (originals.length === submitted.length && submitted.every((key, i) => key === originals[i])) {
+      return reinquire(sourceIds)
+    }
   }
   expireUnanswered()
   const pendingSignatures = new Set(items.value.filter((item) => item.status === 'pending').map(signature))
@@ -118,6 +137,7 @@ function submitInquiries(drafts) {
       item.id += `-${request}`
       item.batchId += `-${request}`
       item.inquiryRound = item.batchId
+      item.inquiryNo = nextInquiryNo(item.createdAt)
       pendingRequests.add(item.id)
     })
   })
@@ -149,7 +169,7 @@ function reinquire(itemIds) {
   const inquiryRound = `REQUOTE-${Date.now()}-${request}`
   const refreshed = [...unique.values()].map(item => ({
     ...item, id: `${item.id}-R${request}`, batchId: `${item.batchId}-R${request}`,
-    inquiryRound, sourceInquiryId: item.id, status: 'pending', createdAt,
+    inquiryNo: nextInquiryNo(createdAt), inquiryRound, sourceInquiryId: item.id, status: 'pending', timedOut: false, createdAt,
     ...(item.smartInquiry ? { expiresAt: undefined, expiredAt: undefined } : {}),
     previousQuotes: item.quotes.map(quote => ({ ...quote })), quotes: [], quoteProgress: undefined,
   }))
@@ -211,6 +231,7 @@ function placeOrder(payload) {
     requiresTraderHandling: payload.requiresTraderHandling === true,
     remark: String(remark).trim(),
   }
+  currentQuote.ordered = true
   openingOrders.value.unshift(order)
   return order
 }

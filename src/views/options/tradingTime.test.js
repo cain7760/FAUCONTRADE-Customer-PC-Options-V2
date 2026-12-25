@@ -35,12 +35,23 @@ function setupPage(availableBalance = 1000000) {
 }
 const payload = { entryMode: 'limit', limitPrice: 11.78, quote: { rate: 8, capacity: 1000 }, principal: 500, item: { currency: 'CNY', name: '平安银行' } }
 
+test('行内重询在非受理时段也可回填，未提交不弹窗、不写记录', async () => {
+  const { page, calls, messages } = setupPage()
+  page.items.value = [{ id: 'other' }, { id: 'old', size: 500 }]
+  let selected
+  page.inquiryForm.value = { refill(item) { selected = item } }
+  await page.requestReinquiry(['old'])
+  assert.equal(selected, page.items.value[1])
+  assert.equal(page.reinquiryVisible.value, false)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(messages, [])
+})
+
 test('非交易时间阻止普通、批量、重询及下单，保留重询确认窗口和原数据', async () => {
   const { page, calls, messages } = setupPage()
   page.requestInquiry([defaultDraft()])
   await assert.rejects(page.requestBatchInquiry([]), { message: inquiryClosedMessage })
-  await assert.rejects(page.requestSmartReinquiry(['old']), { message: inquiryClosedMessage })
-  page.requestReinquiry(['old'])
+  page.requestReinquiry(['old'], true)
   assert.equal(page.reinquiryVisible.value, true)
   await page.confirmReinquiry()
   assert.equal(page.reinquiryVisible.value, true)
@@ -57,7 +68,7 @@ test('交易时间恢复全部提交，下单确认期间切换非交易时间�
   assert.equal(page.inquiryConfirmationVisible.value, false)
   assert.deepEqual(calls, ['inquiry'])
   await page.requestBatchInquiry([])
-  page.requestReinquiry(['old']); await page.confirmReinquiry()
+  page.requestReinquiry(['old'], true); await page.confirmReinquiry()
   await page.submitOrder(payload)
   assert.deepEqual(calls, ['inquiry', 'inquiry', 'reinquiry'])
   assert.ok(page.orderSnapshot.value)

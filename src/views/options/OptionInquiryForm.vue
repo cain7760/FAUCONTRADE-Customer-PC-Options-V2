@@ -5,7 +5,7 @@ import SmartInquiryIcon from './SmartInquiryIcon.vue'
 import OptionDirectionBadge from './OptionDirectionBadge.vue'
 import OptionAssetSummary from './OptionAssetSummary.vue'
 import InstrumentSearchHistory from '../../components/trading/InstrumentSearchHistory.vue'
-import { createInquiryFormDraft, inquiryRuleFields, inquirySelectionLimit, instruments as regularInstruments, smartInstruments, instrumentDisplayLabel, validateInquiry } from './inquiryModel.js'
+import { inquiryNumber, createInquiryFormDraft, refillInquiryDraft, missingInquiryParameters, inquiryParameterFields, inquiryPresets, inquirySelectionLimit, selectionLimitMessage, instruments as regularInstruments, smartInstruments, instrumentDisplayLabel, validateInquiry } from './inquiryModel.js'
 import { cloneSmartDraft, smartDraftToInquiryDrafts } from './smartInquiryParser.js'
 
 const props = defineProps({
@@ -20,14 +20,14 @@ const smartInquiryEntryEnabled = true
 // 编辑只操作当前卡片的副本，保存时由卡片更新，普通询价仍独立提交。
 const embedded = !!props.editDraft
 const instrumentId = embedded ? 'smart-instrument-' + useId() : 'option-instrument'
-const instruments = embedded ? smartInstruments : regularInstruments
 const draft = reactive(embedded ? cloneSmartDraft(props.editDraft) : createInquiryFormDraft())
 const codes = ref(draft.codes || [])
-const selection = computed(() => ({ ...draft, codes: codes.value }))
-defineExpose({ selection, submit })
+const instruments = computed(() => embedded ? smartInstruments
+  : smartInstruments.filter(item => regularInstruments.includes(item) || item.code === draft.refillCode))
 const visibleInstrumentTagLimit = 1
-const selectedInstruments = computed(() => codes.value.map(code => instruments.find(item => item.code === code)).filter(Boolean))
-const settlementCurrencies = computed(() => [...new Set(selectedInstruments.value.map(item => item.currency))])
+const selectedInstruments = computed(() => codes.value.map(code => instruments.value.find(item => item.code === code)).filter(Boolean))
+const selection = computed(() => ({ ...draft, codes: codes.value }))
+defineExpose({ selection, submit, refill, clearReinquiry })
 const errors = reactive({})
 const instrumentInput = ref(null)
 const ticketRoot = ref(null)
@@ -43,10 +43,10 @@ const selectedTagTooltip = computed(() => ({
 const instrumentLabel = item => `${item.name}（${item.code}）`
 const instrumentSearch = ref('')
 const recentCodes = ref([]), visibleRecentCodes = ref([])
-const recentSymbols = computed(() => visibleRecentCodes.value.map(code => instruments.find(item => item.code === code)).filter(Boolean))
+const recentSymbols = computed(() => visibleRecentCodes.value.map(code => instruments.value.find(item => item.code === code)).filter(Boolean))
 const filteredInstruments = computed(() => {
   const terms = instrumentSearch.value.trim().toLowerCase().split(/[,，;；\n]+/).map(term => term.trim()).filter(Boolean)
-  return instruments.filter(item => !terms.length || terms.some(term => `${item.name}${item.code}`.toLowerCase().includes(term)))
+  return instruments.value.filter(item => !terms.length || terms.some(term => `${item.name}${item.code}`.toLowerCase().includes(term)))
 })
 function clearErrors() { Object.keys(errors).forEach(key => delete errors[key]) }
 function rememberRecent(code) { recentCodes.value = [code, ...recentCodes.value.filter(item => item !== code)].slice(0, 4) }
@@ -56,6 +56,11 @@ function selectInstruments(value) {
   errors.instrument = ''
 }
 function chooseRecentSymbol(code) {
+  if (!codes.value.includes(code) && codes.value.length >= inquirySelectionLimit) {
+    errors.instrument = selectionLimitMessage('标的')
+    instrumentInput.value?.blur()
+    return
+  }
   if (!codes.value.includes(code)) codes.value = [...codes.value, code]
   rememberRecent(code)
   errors.instrument = ''
@@ -70,11 +75,13 @@ function handleInstrumentVisible(visible) {
   instrumentSearch.value = ''
   if (visible) visibleRecentCodes.value = [...recentCodes.value]
 }
-const sizeOptions = [100, 500, 1000], customSize = ref(''), customSizeSelected = ref(false), customSizeEditing = ref(false)
+const sizeOptions = inquiryPresets.sizes
+const customSize = ref(''), customSizeSelected = ref(false), customSizeEditing = ref(false)
 const customTenor = ref(''), customStrike = ref(null)
-const tenorOptions = ref(['1M', '2M', '3M', '6M'])
-const strikeOptions = ref([80, 90, 100, 103, 105])
-if (embedded) {
+const tenorOptions = ref([...inquiryPresets.tenors])
+const strikeOptions = ref([...inquiryPresets.strikes])
+if (embedded) syncCustomOptions()
+function syncCustomOptions() {
   if (!sizeOptions.includes(draft.size)) {
     customSize.value = String(draft.size)
     customSizeSelected.value = true
@@ -84,27 +91,26 @@ if (embedded) {
 }
 function selectRule(key, value) {
   draft[key] = value
-  if (embedded) draft.explicit[key] = true
   errors[key] = ''
 }
 function toggle(key, value) {
   errors[key] = ''
   if (draft[key].includes(value)) draft[key] = draft[key].filter(item => item !== value)
   else if (draft[key].length < inquirySelectionLimit) draft[key] = [...draft[key], value]
-  else errors[key] = `最多选择 ${inquirySelectionLimit} 个${key === 'tenors' ? '期限' : '执行价'}`
+  else errors[key] = selectionLimitMessage(key === 'tenors' ? '期限' : '执行价')
 }
 function addSize() {
   if (!customSizeEditing.value) return
   errors.size = ''
   const raw = customSize.value.trim()
   if (!raw) {
-    if (embedded && customSizeSelected.value) draft.size = null
+    if (customSizeSelected.value) draft.size = null
     customSizeEditing.value = false
     customSizeSelected.value = false
     return
   }
-  const value = Number(raw)
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value <= 0) { errors.size = '询价规模请输入大于 0 的整数'; return }
+  const value = inquiryNumber(raw.replace(/万$/, ''))
+  if (!Number.isFinite(value)) { errors.size = '请输入数字格式的询价规模'; return }
   draft.size = value
   customSize.value = String(value)
   customSizeSelected.value = true
@@ -114,10 +120,8 @@ function addTenor() {
   errors.tenors = ''
   const raw = customTenor.value.trim().toUpperCase()
   if (!raw) return
-  const match = raw.match(/^(\d+(?:\.\d+)?)M?$/)
-  const months = match ? Number(match[1]) : NaN
-  if (embedded && (!Number.isFinite(months) || months < 1 || months > 99)) { errors.tenors = '请输入 1–99M 的期限'; return }
-  if (!Number.isFinite(months) || months <= 0 || months > 99) { errors.tenors = '期限仅支持 M，且须大于 0、不超过 99M'; return }
+  const months = inquiryNumber(raw.replace(/M$/, ''))
+  if (!Number.isFinite(months)) { errors.tenors = '期限请填写月数，单位 M'; return }
   const value = `${months}M`
   if (!draft.tenors.includes(value)) toggle('tenors', value)
   if (!errors.tenors && !tenorOptions.value.includes(value)) tenorOptions.value.push(value)
@@ -126,8 +130,8 @@ function addTenor() {
 function addStrike() {
   errors.strikes = ''
   if (customStrike.value == null || String(customStrike.value).trim() === '') return
-  const value = Number(customStrike.value)
-  if (!Number.isFinite(value) || value < 70 || value > 120) { errors.strikes = '执行价需在 70% 至 120% 之间'; return }
+  const value = inquiryNumber(String(customStrike.value).trim().replace(/[%％]$/, ''))
+  if (!Number.isFinite(value)) { errors.strikes = '请输入数字格式的执行价'; return }
   if (!draft.strikes.includes(value)) toggle('strikes', value)
   if (!errors.strikes && !strikeOptions.value.includes(value)) strikeOptions.value.push(value)
   customStrike.value = null
@@ -137,21 +141,47 @@ function submit() {
   addSize()
   addTenor()
   addStrike()
-  if (errors.size || errors.tenors || errors.strikes) return
-  if (!selectedInstruments.value.length) { errors.instrument = '请选择询价标的'; return }
-  const drafts = embedded ? smartDraftToInquiryDrafts(selection.value) : selectedInstruments.value.map(({ code, currency }) => ({
-    ...draft, code, currency, tenors: [...draft.tenors], strikes: [...draft.strikes],
+  if (codes.value.length > inquirySelectionLimit) errors.instrument = selectionLimitMessage('标的')
+  for (const { key, label } of missingInquiryParameters(selection.value)) {
+    if (!errors[key]) errors[key] = '请选择' + label
+  }
+  if (Object.values(errors).some(Boolean)) return
+  const drafts = embedded ? smartDraftToInquiryDrafts(selection.value) : selectedInstruments.value.map(({ code }) => ({
+    ...draft, code, tenors: [...draft.tenors], strikes: [...draft.strikes],
   }))
   const message = drafts.map(validateInquiry).find(Boolean) || ''
   if (message) {
-    const field = [['标的','instrument'],['规模','size'],['期限','tenors'],['执行价','strikes'],['敲出','knockout'],['行权','exercise'],['分红','dividend'],['币种','instrument']].find(([text]) => message.includes(text))?.[1] || 'instrument'
+    const field = [['标的','instrument'],['规模','size'],['期限','tenors'],['执行价','strikes'],['敲出','knockout'],['行权','exercise'],['分红','dividend'],['币种','currency']].find(([text]) => message.includes(text))?.[1] || 'instrument'
     errors[field] = message
     return
   }
   if (embedded) emit('save', cloneSmartDraft(selection.value))
   else emit('submit', drafts)
 }
-function reset() { Object.assign(draft, createInquiryFormDraft()); instrumentSearch.value = ''; codes.value = []; customSize.value = ''; customSizeSelected.value = false; customSizeEditing.value = false; customTenor.value = ''; customStrike.value = null; clearErrors() }
+function clearReinquiry() {
+  delete draft.reinquirySourceIds
+}
+function refill(item) {
+  reset()
+  const { codes: selected, ...terms } = refillInquiryDraft([item])
+  Object.assign(draft, terms, { refillCode: item.code })
+  codes.value = selected
+  syncCustomOptions()
+  ticketRoot.value?.querySelector('.option-inquiry-body')?.scrollTo(0, 0)
+}
+function reset() {
+  clearReinquiry()
+  delete draft.refillCode
+  Object.assign(draft, createInquiryFormDraft())
+  instrumentSearch.value = ''
+  codes.value = []
+  customSize.value = ''
+  customSizeSelected.value = false
+  customSizeEditing.value = false
+  customTenor.value = ''
+  customStrike.value = null
+  clearErrors()
+}
 </script>
 
 <template>
@@ -178,11 +208,11 @@ function reset() { Object.assign(draft, createInquiryFormDraft()); instrumentSea
       <div class="inquiry-field">
         <div class="inquiry-instrument-caption">
           <label :for="instrumentId">选择标的</label>
-          <span v-if="codes.length > visibleInstrumentTagLimit" class="inquiry-instrument-hint">
-            （悬停至+{{ codes.length - visibleInstrumentTagLimit }} 查看全部）
+          <span class="inquiry-instrument-hint" :title="codes.length > visibleInstrumentTagLimit ? '悬停在折叠标签上查看全部标的' : undefined">
+            最多 {{ inquirySelectionLimit }} 个 · 已选 {{ codes.length }}/{{ inquirySelectionLimit }}
           </span>
         </div>
-        <el-select :id="instrumentId" ref="instrumentInput" :model-value="codes" multiple filterable clearable collapse-tags collapse-tags-tooltip :max-collapse-tags="visibleInstrumentTagLimit" :fit-input-width="true" :tag-tooltip="selectedTagTooltip"
+        <el-select :id="instrumentId" ref="instrumentInput" :model-value="codes" multiple :multiple-limit="inquirySelectionLimit" filterable clearable collapse-tags collapse-tags-tooltip :max-collapse-tags="visibleInstrumentTagLimit" :fit-input-width="true" :tag-tooltip="selectedTagTooltip"
           :filter-method="value => instrumentSearch = value" :reserve-keyword="false"
           class="instrument-select inquiry-instrument-select" :class="{ 'has-selection': codes.length > 0 }" placeholder="输入标的代码或名称" aria-label="询价标的"
           :popper-class="embedded ? 'variant-popper instrument-popper option-instrument-suggestions smart-instrument-popper' : 'variant-popper instrument-popper option-instrument-suggestions'" placement="bottom-start" :offset="4"
@@ -195,17 +225,10 @@ function reset() { Object.assign(draft, createInquiryFormDraft()); instrumentSea
         </el-select>
         <p v-if="errors.instrument" class="inquiry-error" role="alert">{{ errors.instrument }}</p>
       </div>
-      <div class="inquiry-field"><label>询价规模（万）</label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="size in sizeOptions" :key="size" type="button" :class="{ selected: !customSizeSelected && draft.size === size }" @click="draft.size = size; customSizeSelected = false; customSizeEditing = false; errors.size = ''">{{ size.toLocaleString() }}</button><el-input v-model="customSize" class="inquiry-size-input" :class="{ selected: customSizeSelected && !errors.size }" @focus="customSizeEditing = true" @input="customSizeEditing = true" inputmode="numeric" placeholder="自定义" aria-label="自定义询价规模" @blur="addSize" @keydown.enter.prevent="addSize" /></div><p v-if="errors.size" class="inquiry-error" role="alert">{{ errors.size }}</p></div>
-      <div class="inquiry-field"><label>期限 <span>最多 {{ inquirySelectionLimit }} 个 · 已选 {{ draft.tenors.length }}/{{ inquirySelectionLimit }}</span></label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="tenor in tenorOptions" :key="tenor" type="button" :class="{ selected: draft.tenors.includes(tenor) }" @click="toggle('tenors', tenor)">{{ tenor }}</button><el-input v-model="customTenor" placeholder="自定义" title="输入月数或 M 期限，不超过 99M" aria-label="自定义期限" @blur="addTenor" @keydown.enter.prevent="addTenor" /></div><p v-if="errors.tenors" class="inquiry-error" role="alert">{{ errors.tenors }}</p></div>
-      <div class="inquiry-field"><label>执行价<span>70–120 · 已选 {{ draft.strikes.length }}/{{ inquirySelectionLimit }}</span></label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="strike in strikeOptions" :key="strike" type="button" :class="{ selected: draft.strikes.includes(strike) }" @click="toggle('strikes', strike)">{{ strike }}</button><el-input v-model="customStrike" inputmode="decimal" placeholder="自定义" title="输入执行价，70–120" aria-label="自定义执行价" @blur="addStrike" @keydown.enter.prevent="addStrike" /></div><p v-if="errors.strikes" class="inquiry-error" role="alert">{{ errors.strikes }}</p></div>
-      <div v-for="rule in inquiryRuleFields" :key="rule.key" class="inquiry-field"><label>{{ rule.label }}</label><div class="inquiry-choices"><button v-for="value in rule.options" :key="value" type="button" :class="{ selected: draft[rule.key] === value }" @click="selectRule(rule.key, value)">{{ value }}</button></div><p v-if="errors[rule.key]" class="inquiry-error" role="alert">{{ errors[rule.key] }}</p></div>
-      <div class="inquiry-currency-row" role="group" aria-label="结算币种">
-        <span>币种</span>
-        <div v-if="settlementCurrencies.length" class="symbol-tags">
-          <span v-for="currency in settlementCurrencies" :key="currency">{{ currency }}</span>
-        </div>
-        <span v-else class="inquiry-currency-empty">--</span>
-      </div>
+      <div class="inquiry-field"><label>询价规模（万）</label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="size in sizeOptions" :key="size" type="button" :class="{ selected: !customSizeSelected && draft.size === size }" @click="draft.size = size; customSizeSelected = false; customSizeEditing = false; errors.size = ''">{{ size.toLocaleString() }}</button><el-input v-model="customSize" class="inquiry-size-input" :class="{ selected: customSizeSelected && !errors.size }" @focus="customSizeEditing = true" @input="customSizeEditing = true" inputmode="decimal" placeholder="自定义" aria-label="自定义询价规模" @blur="addSize" @keydown.enter.prevent="addSize" /></div><p v-if="errors.size" class="inquiry-error" role="alert">{{ errors.size }}</p></div>
+      <div class="inquiry-field"><label>期限 <span>最多 {{ inquirySelectionLimit }} 个 · 已选 {{ draft.tenors.length }}/{{ inquirySelectionLimit }}</span></label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="tenor in tenorOptions" :key="tenor" type="button" :class="{ selected: draft.tenors.includes(tenor) }" @click="toggle('tenors', tenor)">{{ tenor }}</button><el-input v-model="customTenor" placeholder="自定义" title="输入月数，可带 M" aria-label="自定义期限" @blur="addTenor" @keydown.enter.prevent="addTenor" /></div><p v-if="errors.tenors" class="inquiry-error" role="alert">{{ errors.tenors }}</p></div>
+      <div class="inquiry-field"><label>执行价（%）<span>最多 {{ inquirySelectionLimit }} 个 · 已选 {{ draft.strikes.length }}/{{ inquirySelectionLimit }}</span></label><div class="inquiry-choices wraps inquiry-numeric-choices"><button v-for="strike in strikeOptions" :key="strike" type="button" :class="{ selected: draft.strikes.includes(strike) }" @click="toggle('strikes', strike)">{{ strike }}</button><el-input v-model="customStrike" inputmode="decimal" placeholder="自定义" title="输入执行价，可带 %" aria-label="自定义执行价" @blur="addStrike" @keydown.enter.prevent="addStrike" /></div><p v-if="errors.strikes" class="inquiry-error" role="alert">{{ errors.strikes }}</p></div>
+      <div v-for="rule in inquiryParameterFields" :key="rule.key" class="inquiry-field"><label>{{ rule.label }}</label><div class="inquiry-choices"><button v-for="value in rule.options" :key="value" type="button" :class="{ selected: selection[rule.key] === value }" @click="selectRule(rule.key, value)">{{ value }}</button></div><p v-if="errors[rule.key]" class="inquiry-error" role="alert">{{ errors[rule.key] }}</p></div>
       <el-button v-if="!embedded" class="inquiry-submit" native-type="submit" type="primary" :disabled="props.paused">提交询价</el-button>
       <el-button v-if="!embedded" class="inquiry-reset" link @click="reset">重置</el-button>
     </form>
@@ -213,6 +236,15 @@ function reset() { Object.assign(draft, createInquiryFormDraft()); instrumentSea
   </section>
 </template>
 <style scoped>
+.inquiry-field label { position: relative; padding-left: 10px; }
+.inquiry-field label::before {
+  content: '*';
+  position: absolute;
+  left: 0;
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+
 .option-ticket-actions .el-button+.el-button{margin-left:0}
 .option-ticket-actions{display:flex;align-items:center;gap:8px;flex:none}
 .option-ticket-actions .el-button{height:28px;padding:0 8px;border:0;border-radius:3px;background:#bb984a1a;font-weight:400}
@@ -228,23 +260,7 @@ function reset() { Object.assign(draft, createInquiryFormDraft()); instrumentSea
   min-height: 18px;
   color: var(--el-text-color-regular);
 }
-.inquiry-instrument-hint { color: var(--el-text-color-secondary); }
-.inquiry-currency-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--el-text-color-primary);
-}
-.inquiry-currency-row .symbol-tags { margin: 0; }
-.inquiry-currency-row .symbol-tags > span {
-  height: 20px;
-  padding-block: 0;
-  font-size: 12px;
-  line-height: 20px;
-}
-.inquiry-currency-empty { color: var(--el-text-color-placeholder); }
-
+.inquiry-instrument-hint { margin-left: auto; font-size: 11px; color: var(--el-text-color-secondary); }
 .option-ticket-heading .el-button.is-disabled{color:var(--el-text-color-disabled)}
 .inquiry-size-input.selected :deep(.el-input__wrapper){box-shadow:0 0 0 1px var(--el-color-primary) inset;background:#363125}
 .inquiry-size-input.selected :deep(.el-input__inner){color:#e3c269;text-align:center}

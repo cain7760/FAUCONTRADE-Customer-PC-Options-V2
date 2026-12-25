@@ -38,7 +38,8 @@ export const smartInstruments = [
 ]
 
 function inquiryCatalog(draft) {
-  return draft?.smartInquiry ? smartInstruments : instruments
+  if (draft?.smartInquiry || (draft?.refillCode && draft.refillCode === draft.code)) return smartInstruments
+  return instruments
 }
 
 export function instrumentMarketLabel(instrument) {
@@ -76,9 +77,32 @@ export function inquiryStatusLabel(item) {
   return item.status === 'pending' && item.sourceInquiryId ? '重询中…' : inquiryStatusLabels[item.status]
 }
 
-export const inquirySelectionLimit = 5
+export const inquirySelectionLimit = 3
+export const selectionLimitMessage = label => label + '最多选择 ' + inquirySelectionLimit + ' 个。'
 // 原型暂定值，正式有效期以报价服务返回的截止时间为准。
 export const inquiryLimits = { combinations: 25, replyTimeoutMs: 2 * 60 * 60 * 1000, demoValidityMs: 300000, warningMs: 30000 }
+
+// 普通询价和智能询价共用输入项，交易商返回的分红条款单独展示。
+export const inquiryPresets = {
+  sizes: [100, 500, 1000],
+  tenors: ['1M', '2M', '3M', '6M', '9M'],
+  strikes: [80, 90, 95, 100, 103, 105, 110],
+}
+export const inquiryParameterFields = [
+  { key: 'knockout', label: '敲出规则', options: ['主3创2', '5连板', '协商敲出', '无要求'] },
+  { key: 'currency', label: '币种', options: ['CNY', 'USD', 'HKD'] },
+  { key: 'exercise', label: '最快行权日', options: ['T+1', 'T+5', '无要求'] },
+]
+
+// 面板一次标出全部缺项，智能询价按相同顺序逐项追问。
+export function missingInquiryParameters(draft) {
+  const missing = []
+  if (!draft.codes?.length) missing.push({ key: 'instrument', label: '询价标的' })
+  if (draft.size == null || String(draft.size).trim() === '') missing.push({ key: 'size', label: '询价规模' })
+  if (!draft.tenors.length) missing.push({ key: 'tenors', label: '期限' })
+  if (!draft.strikes.length) missing.push({ key: 'strikes', label: '执行价' })
+  return missing.concat(inquiryParameterFields.filter(field => !draft[field.key]))
+}
 
 export const inquiryRuleFields = [
   { key: 'knockout', label: '敲出规则', options: ['协商敲出', '5连板', '无要求'] },
@@ -91,23 +115,48 @@ export function defaultDraft() {
 }
 
 export function createInquiryFormDraft() {
-  return { ...defaultDraft(), code: '', size: null, tenors: [], strikes: [] }
+  return { ...defaultDraft(), code: '', size: null, tenors: [], strikes: [], knockout: '', currency: '', exercise: '' }
+}
+
+// 只读取客户原询价条件，回价中的反馈量和交易规则可能不同。
+export function refillInquiryDraft(entries) {
+  const { size, knockout, currency, exercise, dividend, direction } = entries[0]
+  const values = key => [...new Set(entries.map(item => item[key]))]
+  return {
+    codes: values('code'), tenors: values('tenor'), strikes: values('strike'),
+    size, knockout, currency, exercise, dividend, direction,
+    reinquirySourceIds: entries.map(item => item.id),
+  }
 }
 
 function dateOf(value = new Date()) {
   return value instanceof Date ? value : new Date(value)
 }
 
+// 只检查数字格式，空值不能转换为 0。保留自定义小数，快捷项不限制取值。
+export function inquiryNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN
+  const text = String(value ?? '').trim()
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return NaN
+  const number = Number(text)
+  return Number.isFinite(number) ? number : NaN
+}
+
+export function formatInquiryAmount(value) {
+  return value.toLocaleString('en-US', { maximumFractionDigits: 20 })
+}
+
 export function validateInquiry(draft) {
   if (!draft || !inquiryCatalog(draft).some((instrument) => instrument.code === draft.code)) return '请选择标的'
   if (draft.direction !== 'call') return '目前仅支持看涨期权'
-  if (!Number.isSafeInteger(Number(draft.size)) || Number(draft.size) <= 0) return '请输入大于 0 的整数询价规模'
+  if (!Number.isFinite(inquiryNumber(draft.size))) return '请输入数字格式的询价规模'
   if (!Array.isArray(draft.tenors) || !draft.tenors.length || draft.tenors.length > inquirySelectionLimit) return `期限请选择 1 至 ${inquirySelectionLimit} 个`
-  if (new Set(draft.tenors).size !== draft.tenors.length || draft.tenors.some((tenor) => !/^\d+(?:\.\d+)?M$/.test(tenor) || Number.parseFloat(tenor) <= 0 || Number.parseFloat(tenor) > 99)) return '期限仅支持大于 0、不超过 99M 且不重复的月数'
-  if (draft.smartInquiry && draft.tenors.some(tenor => Number.parseFloat(tenor) < 1)) return '请输入 1–99M 的期限'
+  const months = draft.tenors.map(tenor => typeof tenor === 'string' && tenor.endsWith('M') ? inquiryNumber(tenor.slice(0, -1)) : NaN)
+  if (!months.every(Number.isFinite)) return '期限请填写月数，单位 M'
+  if (new Set(months).size !== months.length) return '期限不可重复'
   if (!Array.isArray(draft.strikes) || !draft.strikes.length || draft.strikes.length > inquirySelectionLimit) return `执行价请选择 1 至 ${inquirySelectionLimit} 个`
-  const strikes = draft.strikes.map(Number)
-  if (strikes.some((strike) => !Number.isFinite(strike) || strike < 70 || strike > 120)) return '执行价应在 70% 至 120% 之间'
+  const strikes = draft.strikes.map(inquiryNumber)
+  if (!strikes.every(Number.isFinite)) return '请输入数字格式的执行价'
   if (new Set(strikes).size !== strikes.length) return '执行价不可重复'
   for (const [key, label] of [['knockout', '敲出规则'], ['exercise', '最快行权日'], ['dividend', '分红规则'], ['currency', '结算币种']]) {
     if (typeof draft[key] !== 'string' || !draft[key].trim()) return `请选择${label}`
@@ -254,6 +303,24 @@ export function createInitialInquiries(now = new Date()) {
     ...resolveInquiryBatch(make({ code: '000002', size: 500, strikes: [100, 103] }, 10), new Date(stamp - 9 * 60000)),
     ...make({ code: '600570', tenors: ['1M', '2M'] }, 11).map(item => ({ ...item, status: 'expired' })),
   ]
+  // 同一标的分多次询价，反馈量可以小于或大于客户询价规模。
+  const pingAn = [
+    [7.3, 200], [7.3, 200], [7.3, 200], [7.3, 200],
+    [6.3, 500, { knockout: '5连板' }], [6.3, 500, { knockout: '5连板' }],
+    [6.3, 500, { knockout: '5连板', traderRemark: 'test' }], [13.1, 1000, { ordered: true }],
+    [13.1, 1000], [null, null, { status: 'empty' }], [null, null, { status: 'expired' }],
+    [10.8, 1000, { strike: 90, tenor: '2M' }], [3.3, 600],
+  ]
+  pingAn.forEach(([rate, capacity, { strike = 100, tenor = '1M', status, ...feedback } = {}], index) => {
+    const [item] = make({ code: '000001', strikes: [strike], tenors: [tenor] }, (index + 1) * 4 / 60)
+    if (status) {
+      seed.push({ ...item, status })
+      return
+    }
+    const [record] = resolveInquiryBatch([item], item.createdAt)
+    const quote = { ...record.quotes[0], rate, capacity, ...feedback }
+    seed.push({ ...record, quotes: [quote], quoteProgress: { matched: 1, received: 1 } })
+  })
   return markBestQuotes(seed)
 }
 

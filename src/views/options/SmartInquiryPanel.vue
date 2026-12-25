@@ -4,7 +4,7 @@ import { Document, Microphone, Top } from '@element-plus/icons-vue'
 import { readDemoAccount } from '../../domain/auth/demoSession.js'
 import SmartInquiryConfirmCard from './SmartInquiryConfirmCard.vue'
 import SmartInquiryQuoteCard from './SmartInquiryQuoteCard.vue'
-import { inquiryClosedMessage, instrumentDisplayLabel, smartInstruments as instruments } from './inquiryModel.js'
+import { formatInquiryAmount, refillInquiryDraft, inquiryClosedMessage, inquiryPresets, inquirySelectionLimit, inquiryParameterFields, smartInstruments as instruments } from './inquiryModel.js'
 import { useOptionsInquiry } from './useOptionsInquiry.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import {
@@ -16,7 +16,6 @@ const props = defineProps({
   visible: Boolean,
   paused: Boolean,
   submitDrafts: { type: Function, required: true },
-  reinquireItems: { type: Function, required: true },
 })
 const { items } = useOptionsInquiry()
 
@@ -26,14 +25,13 @@ const input = ref('')
 const draft = ref(createSmartDraft())
 const thinking = ref(false)
 const submitting = ref(false)
-const requotingId = ref(null)
 const messageList = ref(null)
 const composer = ref(null)
 let messageSeq = 0
 
 const voiceSamples = import.meta.env.DEV ? [
   '帮我询一下茅台，500万，1个月和3个月，执行价100和103，协商敲出，T+1',
-  '腾讯控股，1000万，2个月，执行价105，分红调整',
+  '腾讯控股，1000万，9个月，执行价95和110，主3创2，美元，T+5',
   '沪深300，1000万，3个月，执行价100',
 ] : []
 const voice = useVoiceInput((text) => { input.value = text }, voiceSamples)
@@ -47,9 +45,9 @@ const MISSING_PROMPTS = {
   tenors: '期限选哪些？可多选，选完点「就这些」，也可以直接输入如「1 个月和 3 个月」。',
   strikes: '执行价选哪些？可多选，选完点「就这些」，也可以直接输入如「执行价 100 和 103」。',
 }
-const SIZE_CHIPS = [100, 500, 1000]
-const TENOR_CHIPS = ['1M', '2M', '3M', '6M']
-const STRIKE_CHIPS = [80, 90, 100, 103, 105]
+function atSelectionLimit(message) {
+  return message.multi && message.selected.length >= inquirySelectionLimit
+}
 function fillCustom(message) {
   const key = message.chipKind
   const prefix = { size:'规模', tenors:'期限', strikes:'执行价' }[key]
@@ -58,7 +56,7 @@ function fillCustom(message) {
 }
 
 const waiting = computed(() => items.value.some(item => item.smartInquiry && item.status === 'pending'))
-const busy = computed(() => waiting.value || thinking.value || submitting.value || !!requotingId.value)
+const busy = computed(() => waiting.value || thinking.value || submitting.value)
 const canSend = computed(() => input.value.trim() && !busy.value && !voice.listening.value)
 watch(() => props.visible, visible => {
   if (visible) { showLatest(); nextTick(() => composer.value?.focus()) }
@@ -78,10 +76,11 @@ function invalidatePrompts() {
 }
 function summary(draft) {
   return [
-    ...draft.codes.map(code => instrumentDisplayLabel(instruments.find(item => item.code === code))),
-    draft.size && `规模 ${draft.size.toLocaleString()} 万`,
+    ...draft.codes.map(code => instruments.find(item => item.code === code)?.name + '（' + code + '）'),
+    draft.size != null && `规模 ${formatInquiryAmount(draft.size)} 万`,
     draft.tenors.length && `期限 ${draft.tenors.join('、')}`,
     draft.strikes.length && `执行价 ${draft.strikes.join('、')}`,
+    ...inquiryParameterFields.map(({ key, label }) => draft[key] && `${label} ${draft[key]}`),
   ].filter(Boolean).join('，')
 }
 function showLatest() {
@@ -118,30 +117,34 @@ function presentResult(result) {
     return
   }
   if (result.status === 'need') {
-    const message = { role: 'assistant', kind: 'chips', text: result.message || MISSING_PROMPTS[result.missing], chipKind: result.missing }
-    if (result.missing === 'instrument' && result.candidates) {
+    const field = inquiryParameterFields.find(field => field.key === result.missing)
+    const text = result.message || MISSING_PROMPTS[result.missing] || `请选择${field.label}。`
+    const message = { role: 'assistant', kind: 'chips', text, chipKind: result.missing }
+    if (field) message.chips = field.options.map(value => ({ label: value, value }))
+    else if (result.missing === 'instrument' && result.candidates) {
       message.multi = true
       message.selected = []
       message.chips = result.candidates.map(candidate => ({ label: candidate.label, value: candidate.code }))
     } else if (result.missing === 'size') {
-      message.chips = SIZE_CHIPS.map(size => ({ label: `${size.toLocaleString()} 万`, value: size }))
+      message.chips = inquiryPresets.sizes.map(size => ({ label: `${size.toLocaleString()} 万`, value: size }))
     } else if (result.missing === 'tenors') {
-      message.chips = TENOR_CHIPS.map(tenor => ({ label: tenor, value: tenor }))
+      message.chips = inquiryPresets.tenors.map(tenor => ({ label: tenor, value: tenor }))
       message.multi = true
       message.selected = []
     } else if (result.missing === 'strikes') {
-      message.chips = STRIKE_CHIPS.map(strike => ({ label: String(strike), value: strike }))
+      message.chips = inquiryPresets.strikes.map(strike => ({ label: String(strike), value: strike }))
       message.multi = true
       message.selected = []
     }
+    if (message.multi) message.text += `最多选择 ${inquirySelectionLimit} 个。`
     const known = summary(result.draft)
     if (known) message.text = known + '。' + message.text
     push(message)
     return
   }
   if (result.status === 'ready') {
-    const fields = { codes:'标的', size:'规模', tenors:'期限', strikes:'执行价', knockout:'敲出规则', exercise:'最快行权日', dividend:'分红规则' }
-    const changes = Object.keys(fields).filter(key => (previous.explicit[key] || !['knockout','exercise','dividend'].includes(key)) && String(previous[key] || '') && String(previous[key]) !== String(result.draft[key]))
+    const fields = { codes:'标的', size:'规模', tenors:'期限', strikes:'执行价', knockout:'敲出规则', currency:'币种', exercise:'最快行权日' }
+    const changes = Object.keys(fields).filter(key => String(previous[key] ?? '') && String(previous[key]) !== String(result.draft[key]))
       .map(key => `${fields[key]}由 ${previous[key]} 改为 ${result.draft[key]}`)
     push({ role: 'assistant', kind: 'confirm', draft: cloneSmartDraft(result.draft),
       text: changes.length ? changes.join('，') + '。请核对后提交。' : '已整理好询价参数，请核对后提交。' })
@@ -186,9 +189,9 @@ async function chooseChip(message, chip) {
   thinking.value = false
   if (message.chipKind === 'instrument') {
     presentResult(applyInstrumentChoice(draft.value, chip.codes))
-  } else if (message.chipKind === 'size') {
+  } else {
     const next = cloneSmartDraft(draft.value)
-    next.size = chip.value
+    next[message.chipKind] = chip.value
     presentResult(assessSmartDraft(next))
   }
 }
@@ -213,6 +216,7 @@ async function submitConfirm(message) {
   try {
     const added = await props.submitDrafts(smartDraftToInquiryDrafts(message.draft))
     message.submitted = true
+    delete message.draft.reinquirySourceIds
     draft.value = createSmartDraft()
     push({
       role: 'assistant', kind: 'quote',
@@ -228,41 +232,31 @@ async function submitConfirm(message) {
   }
 }
 
-async function reinquireQuote(message, itemIds) {
-  if (busy.value || props.paused) return
-  requotingId.value = message.id
-  try {
-    const added = await props.reinquireItems(itemIds)
-    if (added?.length) push({ role: 'assistant', kind: 'quote', itemIds: added.map(item => item.id), draft: cloneSmartDraft(message.draft) })
-  } catch (error) {
-    push({ role: 'assistant', kind: 'text', text: error.message || '重询未完成，请重试。' })
-  } finally {
-    requotingId.value = null
-    showLatest()
-  }
+function showReinquiry(message, entries) {
+  const next = cloneSmartDraft(message.draft)
+  next.codes = [...new Set(entries.map(item => item.code))]
+  next.tenors = [...new Set(entries.map(item => item.tenor))]
+  next.strikes = [...new Set(entries.map(item => item.strike))]
+  push({ role: 'assistant', kind: 'quote', itemIds: entries.map(item => item.id), draft: next })
 }
 
 // 列表重询也保留旧卡，按新轮次关联回价。
 watch(items, (current, previous) => {
-  if (requotingId.value) return
+  if (submitting.value) return
   const known = new Set(previous.map(item => item.id))
   const added = current.filter(item => item.smartInquiry && item.sourceInquiryId && !known.has(item.id))
   if (!added.length) return
   for (const message of messages.value.filter(m => m.kind === 'quote')) {
     const entries = added.filter(item => message.itemIds.includes(item.sourceInquiryId))
     if (!entries.length) continue
-    const next = cloneSmartDraft(message.draft)
-    next.codes = [...new Set(entries.map(item => item.code))]
-    next.tenors = [...new Set(entries.map(item => item.tenor))]
-    next.strikes = [...new Set(entries.map(item => item.strike))]
-    push({ role: 'assistant', kind: 'quote', itemIds: entries.map(item => item.id), draft: next })
+    showReinquiry(message, entries)
   }
 })
-function modifyFromQuote(message) {
+function modifyFromQuote(terms) {
   if (busy.value) return
   invalidatePrompts()
-  draft.value = cloneSmartDraft(message.draft)
-  push({ role: 'assistant', kind: 'confirm', text: '已带入原参数，你可以修改后提交。', draft: cloneSmartDraft(message.draft) })
+  draft.value = cloneSmartDraft(terms)
+  push({ role: 'assistant', kind: 'confirm', text: '已带入原参数，你可以修改后提交。', draft: cloneSmartDraft(terms) })
 }
 
 const canReset = computed(() => !busy.value && (messages.value.length > 0 || !!input.value.trim()))
@@ -283,11 +277,11 @@ function resetConversation() {
       <div class="inquiry-chat-message">
         <span class="inquiry-chat-avatar" aria-hidden="true">AI</span>
         <div class="inquiry-chat-bubble">
-          你好，我可以帮你询价看涨期权。请告诉我标的、规模、期限和执行价，缺少的参数我会逐项询问。
+          你好，我可以帮你询价看涨期权。请告诉我标的、规模、期限、执行价、敲出规则、币种和最快行权日。缺少的参数我会逐项询问。
         </div>
       </div>
       <div v-if="!messages.length" class="inquiry-chat-examples">
-        <button v-for="example in smartInquiryExamples" :key="example" type="button" class="smart-chip" @click="fillExample(example)">{{ example }}</button>
+        <button v-for="example in smartInquiryExamples" :key="example" type="button" class="smart-chip" @click="fillExample(example)">例：{{ example }}</button>
       </div>
 
       <template v-for="message in messages" :key="message.id">
@@ -304,8 +298,8 @@ function resetConversation() {
             <div class="smart-chips">
               <button v-for="chip in message.chips" :key="chip.label" type="button" class="smart-chip"
                 :class="{ selected: message.multi && message.selected?.includes(chip.value) }"
-                :disabled="message.answered || busy || !!input.trim()" @click="chooseChip(message, chip)">{{ chip.label }}</button>
-              <button v-if="!message.answered && message.chipKind !== 'instrument'" :disabled="busy || !!input.trim()" type="button" class="smart-chip"
+                :disabled="message.answered || busy || !!input.trim() || (atSelectionLimit(message) && !message.selected.includes(chip.value))" @click="chooseChip(message, chip)">{{ chip.label }}</button>
+              <button v-if="!message.answered && ['size', 'tenors', 'strikes'].includes(message.chipKind)" :disabled="busy || !!input.trim() || atSelectionLimit(message)" type="button" class="smart-chip"
                 @click="fillCustom(message)">自定义</button>
               <button v-if="message.multi" type="button" class="smart-chip is-confirm"
                 :disabled="message.answered || busy || !!input.trim() || !message.selected?.length" @click="confirmChips(message)">就这些</button>
@@ -328,9 +322,8 @@ function resetConversation() {
           <span class="inquiry-chat-avatar" aria-hidden="true">AI</span>
           <div class="smart-card-wrap">
             <SmartInquiryQuoteCard :item-ids="message.itemIds" :items="items" :paused="paused || busy"
-              :requoting="requotingId === message.id"
-              @reinquire="ids => reinquireQuote(message, ids)"
-              @modify="modifyFromQuote(message)"
+              @reinquire="entries => modifyFromQuote(refillInquiryDraft(entries))"
+              @modify="modifyFromQuote(message.draft)"
               @progress="showLatest" />
           </div>
         </div>
